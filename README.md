@@ -12,7 +12,7 @@ x86_64 and aarch64:
 
 x86_64 only:
 
-- `python310`, `python311`, `python312`, `python313`
+- `python312`, `python313`
 - `yay`
 - `mutagen.io-bin`
 - `codebase-memory-mcp`

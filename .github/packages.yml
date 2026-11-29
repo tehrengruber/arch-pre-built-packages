@@ -9,10 +9,6 @@
 #   override_official: true to build even if the official repos ship the
 #               package at the same or a newer version (by default the build
 #               then fails, so obsolete entries get noticed and removed)
-- package_repo: https://aur.archlinux.org/python310.git
-  package_name: python310
-- package_repo: https://aur.archlinux.org/python311.git
-  package_name: python311
 - package_repo: https://aur.archlinux.org/python312.git
   package_name: python312
 - package_repo: https://aur.archlinux.org/python313.git
