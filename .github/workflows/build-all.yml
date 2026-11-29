@@ -54,7 +54,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
       - name: Build and cache Docker image
         uses: tehrengruber/arch-pre-built-packages/.github/actions/archlinux-docker@v0.1
         with:
@@ -123,7 +123,7 @@ jobs:
       default_runner: ${{ steps.parse.outputs.default_runner }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
       - name: Convert package list to JSON
         id: parse
         env:
@@ -160,7 +160,7 @@ jobs:
     # Full path + ref (not ./): a relative ref in a reusable workflow resolves
     # against the repo that started the run, so cross-repo callers would not
     # find it. Keep this pinned to the same tag as the action refs.
-    uses: tehrengruber/arch-pre-built-packages/.github/workflows/build-package.yml@v0.5
+    uses: tehrengruber/arch-pre-built-packages/.github/workflows/build-package.yml@v0.7
     with:
       runner: ${{ matrix.runner }}
       arch: ${{ matrix.arch }}
@@ -180,10 +180,10 @@ jobs:
     runs-on: ${{ needs.prepare-packages.outputs.default_runner }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Download package artifacts
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@v8
         with:
           pattern: pkg-*
           path: packages
