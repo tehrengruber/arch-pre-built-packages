@@ -229,7 +229,7 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
                       /usr/local/share/boost "${AGENT_TOOLSDIRECTORY:-}"
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-          mkdir -p "$RUNNER_TEMP/containers"
+          mkdir -p "$RUNNER_TEMP/containers" "$RUNNER_TEMP/var-tmp"
           df -h /
 
       - name: Build (or reuse) package
@@ -238,6 +238,7 @@ jobs:
           privileged: ${{ inputs.container_build }}
           mount: |
             ${{ inputs.container_build == 'true' && format('{0}/containers:/var/lib/build-containers', runner.temp) || '' }}
+            ${{ inputs.container_build == 'true' && format('{0}/var-tmp:/var/tmp', runner.temp) || '' }}
             ${{ github.workspace }}/pkg-out:/pkg-out
             ${{ github.workspace }}/prev:/prev:ro
             ${{ github.workspace }}/deps:/deps:ro
@@ -343,16 +344,27 @@ jobs:
               as_builder gpg --recv-keys ${{ inputs.pgp_keys }}
             fi
 
+            # A container build's tree is on the runner's disk, as is the
+            # /var/tmp podman works in: it mounts an overlay over the build
+            # context, and the kernel refuses one whose layers sit on this
+            # container's own overlay root ("mount overlay ... invalid
+            # argument").
+            BUILD_TREE=/pkg
+            if [ "${{ inputs.container_build }}" = "true" ]; then
+              chmod 1777 /var/tmp
+              BUILD_TREE=/var/tmp/pkg
+            fi
             PKG_DIR="${{ inputs.package_dir }}"
             if [ -n "$PKG_DIR" ]; then
               # Tree hash of the directory: only changes to the package itself trigger a rebuild.
-              cp -r "/src/$PKG_DIR" /pkg
+              cp -r "/src/$PKG_DIR" "$BUILD_TREE"
               SRC_HASH=$(git -C /src rev-parse "HEAD:$PKG_DIR")
             else
-              git clone "${{ inputs.package_repo }}" /pkg
-              SRC_HASH=$(git -C /pkg rev-parse HEAD)
+              git clone "${{ inputs.package_repo }}" "$BUILD_TREE"
+              SRC_HASH=$(git -C "$BUILD_TREE" rev-parse HEAD)
             fi
-            chown -R builder: /pkg
+            [ "$BUILD_TREE" = /pkg ] || ln -s "$BUILD_TREE" /pkg
+            chown -R builder: "$BUILD_TREE"
             PKG="${{ inputs.package_name }}"
             HASH_FILE="${PKG}.${{ inputs.arch }}.aur-hash"
             REUSE=0
