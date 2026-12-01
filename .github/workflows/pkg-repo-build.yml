@@ -69,8 +69,10 @@ on:
         default: ""
       extra_repo_keys:
         description: >-
-          URLs of the keys signing extra_repos' packages and databases, one per
-          line. Each key is added to pacman's keyring and locally signed.
+          Keys signing extra_repos' packages and databases, one per line:
+          "<fingerprint> [<url>]". The key with that full fingerprint is taken
+          from the URL (an exported public key) or, without one, from the
+          keyserver, and locally signed. Other keys in the file are ignored.
         required: false
         type: string
         default: ""
@@ -149,15 +151,24 @@ jobs:
             ${{ runner.temp }}/extra:/extra:ro
           run: |
             # Extra repos go after the official ones, which thus take precedence.
-            while read -r url; do
-              [ -n "$url" ] || continue
-              curl -fsSL "$url" -o /tmp/repo-key
-              pacman-key --add /tmp/repo-key
-              # Sign the primary keys only, not their subkeys.
-              for fpr in $(gpg --show-keys --with-colons /tmp/repo-key \
-                  | awk -F: '$1 == "pub" { p = 1 } $1 == "fpr" && p { print $10; p = 0 }'); do
-                pacman-key --lsign-key "$fpr"
-              done
+            # Trust is pinned by the fingerprint, never by what the URL serves.
+            while read -r fpr url; do
+              [ -n "$fpr" ] || continue
+              fpr=${fpr^^}
+              [[ "$fpr" =~ ^[0-9A-F]{40}$ ]] \
+                || { echo "::error::extra_repo_keys: '$fpr' is not a full 40-digit fingerprint"; exit 1; }
+              if [ -n "$url" ]; then
+                curl -fsSL "$url" -o /tmp/repo-key.asc
+                # Take only the pinned key from the file, in a scratch keyring.
+                rm -rf /tmp/repo-key.d && mkdir -m 700 /tmp/repo-key.d
+                gpg --homedir /tmp/repo-key.d --batch --quiet --import /tmp/repo-key.asc
+                gpg --homedir /tmp/repo-key.d --batch --export "$fpr" > /tmp/repo-key
+                [ -s /tmp/repo-key ] || { echo "::error::$url does not contain key $fpr"; exit 1; }
+                pacman-key --add /tmp/repo-key
+              else
+                pacman-key --recv-keys "$fpr"
+              fi
+              pacman-key --lsign-key "$fpr"
             done < /extra/keys
             while read -r name server archs; do
               [ -n "$name" ] || continue

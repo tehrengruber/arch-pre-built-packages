@@ -103,7 +103,7 @@ other pacman repo):
         arch-pre-built https://github.com/tehrengruber/arch-pre-built-packages/releases/download/latest x86_64
         arch-pre-built-aarch64 https://github.com/tehrengruber/arch-pre-built-packages/releases/download/latest aarch64
       extra_repo_keys: |
-        https://github.com/tehrengruber/arch-pre-built-packages/releases/download/latest/arch-pre-built.gpg
+        84DCBB2357F14BD310690187495F0191F75754E4 https://github.com/tehrengruber/arch-pre-built-packages/releases/download/latest/arch-pre-built.gpg
 ```
 
 Each `extra_repos` line is `<database name> <server> [<arch>...]`; the
@@ -111,3 +111,7 @@ architectures restrict it to builds for those, here because the aarch64
 database has a different name. The repos come after `[core]` and `[extra]`,
 so official packages win on equal names, and the check for packages the
 official repos have caught up with ignores them.
+
+Each `extra_repo_keys` line is `<fingerprint> [<url>]`. Only the key with
+that full fingerprint is trusted, so a tampered key file cannot slip in a
+different key; without a URL the key comes from the keyserver.

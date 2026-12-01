@@ -40,7 +40,9 @@ on:
         type: string
         default: ""
       extra_repo_keys:
-        description: "URLs of the keys signing extra_repos, one per line"
+        description: >-
+          Keys signing extra_repos, one per line: "<fingerprint> [<url>]";
+          see build-package.yml.
         required: false
         type: string
         default: ""
