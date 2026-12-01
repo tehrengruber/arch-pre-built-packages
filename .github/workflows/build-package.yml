@@ -63,6 +63,16 @@ on:
         required: false
         type: string
         default: ""
+      dependency_urls:
+        description: >-
+          Dependencies built elsewhere and not (yet) in a pacman database, one
+          per line: "<name> <arch> <base url>". The base URL serves them in
+          this workflow's release layout: <name>.<arch>.aur-hash, listing the
+          package files, next to those files and their .sig. Their signatures
+          are required and checked against extra_repo_keys.
+        required: false
+        type: string
+        default: ""
       override_official:
         description: >-
           'true' to allow building a package the official repos ship at the
@@ -93,9 +103,11 @@ jobs:
           mkdir -p "$RUNNER_TEMP/extra"
           printf '%s\n' "$EXTRA_REPOS" > "$RUNNER_TEMP/extra/repos"
           printf '%s\n' "$EXTRA_REPO_KEYS" > "$RUNNER_TEMP/extra/keys"
+          printf '%s\n' "$DEPENDENCY_URLS" > "$RUNNER_TEMP/extra/dependency-urls"
         env:
           EXTRA_REPOS: ${{ inputs.extra_repos }}
           EXTRA_REPO_KEYS: ${{ inputs.extra_repo_keys }}
+          DEPENDENCY_URLS: ${{ inputs.dependency_urls }}
 
       - name: Fetch previous artifacts
         env:
@@ -161,6 +173,26 @@ jobs:
               # Signed by this run's own key, which pacman's keyring lacks; they
               # come straight from this run's artifacts.
               sed -i '0,/^\[core\]/s//[run-deps]\nSigLevel = Never\nServer = file:\/\/\/run-deps\n\n[core]/' /etc/pacman.conf
+            fi
+            # Dependencies built elsewhere (depends_on with a url), likewise. Their
+            # manifest lists the package files; repo-add embeds each .sig, so
+            # pacman verifies them against the keys from extra_repo_keys.
+            while read -r name arch url; do
+              [ -n "$name" ] || continue
+              mkdir -p /url-deps
+              url=${url%/}
+              curl -fsSL "$url/$name.$arch.aur-hash" -o /tmp/manifest
+              mapfile -t files < <(tail -n +2 /tmp/manifest)
+              [ ${#files[@]} -gt 0 ] || { echo "::error::$url/$name.$arch.aur-hash lists no packages"; exit 1; }
+              for f in "${files[@]}"; do
+                [[ "$f" =~ ^[^/]+\.pkg\.tar\.[a-z0-9]+$ ]] || { echo "::error::$name: bad package file name '$f'"; exit 1; }
+                curl -fsSL "$url/$f" -o "/url-deps/$f"
+                curl -fsSL "$url/$f.sig" -o "/url-deps/$f.sig"
+              done
+            done < /extra/dependency-urls
+            if [ -d /url-deps ]; then
+              repo-add -q --include-sigs /url-deps/url-deps.db.tar.gz $(find /url-deps -name '*.pkg.tar.*' \! -name '*.sig')
+              sed -i '0,/^\[core\]/s//[url-deps]\nSigLevel = PackageRequired DatabaseNever\nServer = file:\/\/\/url-deps\n\n[core]/' /etc/pacman.conf
             fi
             # Extra repos go after the official ones, which thus take precedence.
             # Trust is pinned by the fingerprint, never by what the URL serves.

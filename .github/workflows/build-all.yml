@@ -163,8 +163,10 @@ jobs:
           # are this run's artifacts by then. dependency_artifacts is the
           # download-artifact pattern for those of the entry's arch (or, for a
           # package built for one arch only, e.g. an arch=any one, of that arch).
+          # depends_on entries with a url are built elsewhere and don't affect the
+          # stage; dependency_urls lists them as "<name> <arch> <url>" lines.
           PACKAGES=$(echo "$PACKAGES" | jq -c --arg def "$DEFAULT_ARCH" --argjson runners "$RUNNERS" '
-            (map({key: .package_name, value: (.depends_on // [])}) | from_entries) as $deps
+            (map({key: .package_name, value: [(.depends_on // [])[] | strings]}) | from_entries) as $deps
             | def stage($n; $path):
                 if any($path[]; . == $n) then error("depends_on cycle: \($path + [$n] | join(" -> "))")
                 elif ($deps | has($n) | not) then error("\($path[-1]): depends_on unknown package \($n)")
@@ -176,12 +178,16 @@ jobs:
             | . as $all
             | map(. as $e | $e + {
                 stage: stage($e.package_name; []),
-                dependency_artifacts: ([($e.depends_on // [])[] as $d
+                dependency_artifacts: ([($e.depends_on // [])[] | strings as $d
                     | [$all[] | select(.package_name == $d) | .arch] as $archs
                     | if any($archs[]; . == $e.arch) then "\($d)-\($e.arch)"
                       elif ($archs | length) == 1 then "\($d)-\($archs[0])"
                       else error("\($e.package_name) (\($e.arch)): \($d) is not built for \($e.arch)") end]
-                  | if length == 0 then "" elif length == 1 then "pkg-\(.[0])" else "pkg-{\(join(","))}" end)
+                  | if length == 0 then "" elif length == 1 then "pkg-\(.[0])" else "pkg-{\(join(","))}" end),
+                dependency_urls: ([($e.depends_on // [])[] | objects
+                    | if (.name | type) == "string" and (.url | type) == "string" then "\(.name) \(.arch // $e.arch) \(.url)"
+                      else error("\($e.package_name): depends_on entries need a name and a url, got \(tojson)") end]
+                  | join("\n"))
               })')
           MAX_STAGE=$(echo "$PACKAGES" | jq '[.[].stage] | max')
           if [ "$MAX_STAGE" -gt 2 ]; then
@@ -218,6 +224,7 @@ jobs:
       extra_repos: ${{ inputs.extra_repos }}
       extra_repo_keys: ${{ inputs.extra_repo_keys }}
       dependency_artifacts: ${{ matrix.dependency_artifacts }}
+      dependency_urls: ${{ matrix.dependency_urls }}
     secrets:
       GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
 
@@ -247,6 +254,7 @@ jobs:
       extra_repos: ${{ inputs.extra_repos }}
       extra_repo_keys: ${{ inputs.extra_repo_keys }}
       dependency_artifacts: ${{ matrix.dependency_artifacts }}
+      dependency_urls: ${{ matrix.dependency_urls }}
     secrets:
       GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
 
@@ -273,6 +281,7 @@ jobs:
       extra_repos: ${{ inputs.extra_repos }}
       extra_repo_keys: ${{ inputs.extra_repo_keys }}
       dependency_artifacts: ${{ matrix.dependency_artifacts }}
+      dependency_urls: ${{ matrix.dependency_urls }}
     secrets:
       GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
 

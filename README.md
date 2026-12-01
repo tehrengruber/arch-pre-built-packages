@@ -134,3 +134,20 @@ It doesn't wait for the release, whose database is only written at the end.
 Packages are built in up to three stages; a failed dependency fails only the
 packages that need it.
 
+A dependency built elsewhere, e.g. by a GitLab pipeline whose repository
+database isn't updated yet, is given by its base URL instead:
+
+```yaml
+  depends_on:
+    - foo
+    - name: baz
+      url: https://gitlab.com/api/v4/projects/1234/packages/generic/baz/1.2.0
+      # arch: x86_64   # only when it was built for another arch, e.g. arch=any
+```
+
+The URL must serve the layout this repo's releases use: `baz.<arch>.aur-hash`
+(line 1 the source hash, then the package file names) next to those files and
+their `.sig`. The signatures are required: pin the signing key in the
+`extra_repo_keys` input of `build-all.yml`. URL dependencies don't wait for
+anything, so they must exist when the run starts.
+
