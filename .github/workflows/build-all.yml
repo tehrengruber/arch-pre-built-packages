@@ -455,22 +455,58 @@ jobs:
               echo "kept     $name"
               echo "${id% *}" >> keep.txt
             else
-              id=$(api -X PUT --header "Content-Type: application/octet-stream" \
-                     --upload-file "$file" "$base/$name?select=package_file" | jq -r '.id // empty')
+              # curl's progress goes to a file of its own, which report()
+              # reads; the file is removed when the upload is done.
+              local stats bytes secs speed
+              : > "$progress/$name"
+              if ! stats=$(curl --fail-with-body -S --retry 3 --progress-bar \
+                             --header "PRIVATE-TOKEN: $GITLAB_TOKEN" \
+                             -X PUT --header "Content-Type: application/octet-stream" \
+                             --upload-file "$file" -o "$responses/$name" \
+                             -w '%{size_upload} %{time_total} %{speed_upload}' \
+                             "$base/$name?select=package_file" 2> "$progress/$name"); then
+                echo "::error::uploading $name failed"
+                # curl's own message follows the last progress bar on its line.
+                tr '\r' '\n' < "$progress/$name" | grep -o 'curl: .*' || true
+                cat "$responses/$name" 2>/dev/null && echo || true
+                return 1
+              fi
+              rm -f "$progress/$name"
+              id=$(jq -r '.id // empty' "$responses/$name")
               # Without the new file's id the prune below would delete it.
               [ -n "$id" ] || { echo "::error::no file id for $name"; return 1; }
-              echo "uploaded $name"
+              read -r bytes secs speed <<< "$stats"
+              echo "uploaded $name: $(human "$bytes") in ${secs%.*}s, $(human "$speed")/s"
               echo "$id" >> keep.txt
             fi
+          }
+          human() { numfmt --to=iec --suffix=B "${1%.*}"; }
+          # Every 30 seconds, how far each running upload has got, from the
+          # last percentage curl wrote to its progress file.
+          report() {
+            local f pct line
+            while sleep 30; do
+              line=""
+              for f in "$progress"/*; do
+                # || true: before curl's first percentage grep finds none,
+                # which under -e and pipefail would end this loop for good.
+                pct=$(tr '\r' '\n' < "$f" | grep -o '[0-9.]*%' | tail -1 || true)
+                line+="  $(basename "$f") ${pct:-0%}"
+              done
+              [ -z "$line" ] || echo "uploading:$line"
+            done
           }
           # One connection tops out well below what a link carries in
           # aggregate, so the files go up at the same time.
           publish_all() {
-            local pids=() failed=0 file
+            local pids=() failed=0 file reporter
+            report & reporter=$!
             for file in "$@"; do publish "$file" & pids+=($!); done
             for p in "${pids[@]}"; do wait "$p" || failed=1; done
+            kill "$reporter" 2>/dev/null || true
             [ "$failed" = 0 ]
           }
+          progress=$(mktemp -d) responses=$(mktemp -d)
 
           shopt -s nullglob
           publish_all packages/* site/*.gpg
