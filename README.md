@@ -204,3 +204,24 @@ runner's preinstalled toolchains for the space. `reuse_on_source` drops the
 usual check that every package of the build environment still has the version
 the previous build had, which would otherwise rebuild an image nearly every
 run.
+
+## Self-hosted runners
+
+`runner_x86_64` and `runner_aarch64` take any `runs-on` label, a self-hosted
+runner's included (`self-hosted`, or a label of its own; its name is not a
+label). The image, the builds and the publish run there; the two
+bookkeeping jobs, which parse the package list and choose where to publish,
+stay on `ubuntu-latest`.
+
+The host needs Docker, usable by the runner's user, and must allow privileged
+containers if any package sets `container_build`. A job never changes the
+host: the toolchain cleanup and the AppArmor switch above happen on hosted
+runners only. On Ubuntu 23.10 or later, set
+`kernel.apparmor_restrict_unprivileged_userns=0` once yourself; Arch has no
+AppArmor and needs nothing.
+
+Because the machine persists, every job ends by handing the files its
+container wrote as root -- and podman's storage, under subordinate ids --
+back to the runner's user or deleting them, so the next checkout works and
+image layers do not pile up. The Arch image itself stays loaded in the host's
+Docker between runs.

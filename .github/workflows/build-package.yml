@@ -223,14 +223,20 @@ jobs:
       # than a hosted runner has free. And Ubuntu's AppArmor lets unconfined
       # processes -- a privileged container's -- create user namespaces only
       # without capabilities, which is no use to rootless podman.
+      #
+      # Both only on a hosted runner, which is thrown away afterwards. A
+      # self-hosted one is somebody's machine: it is set up once, by hand (see
+      # the README), and never altered by a job.
       - name: Prepare the runner for a container build
         if: inputs.container_build == 'true'
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-                      /usr/local/share/boost "${AGENT_TOOLSDIRECTORY:-}"
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                        /usr/local/share/boost "${AGENT_TOOLSDIRECTORY:-}"
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          fi
           mkdir -p "$RUNNER_TEMP/containers" "$RUNNER_TEMP/var-tmp"
-          df -h /
+          df -h "$RUNNER_TEMP"
 
       - name: Build (or reuse) package
         uses: tehrengruber/arch-pre-built-packages/.github/actions/archlinux-docker@gitlab-publishing
@@ -447,3 +453,14 @@ jobs:
       - name: Remove GPG key
         if: always()
         run: rm -f /tmp/gpg-private.key
+
+      # The container leaves files the runner's user cannot remove: pkg-out as
+      # root, and podman's storage under the build's subordinate ids. A hosted
+      # runner is discarded; a self-hosted one would fail its next checkout and
+      # keep gigabytes of image layers per run.
+      - name: Give the workspace back to the runner
+        if: always() && runner.environment == 'self-hosted'
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:/w" -v "$RUNNER_TEMP:/t" \
+            "archlinux-${RUNNER_ARCH,,}" \
+            sh -c "rm -rf /t/containers /t/var-tmp; chown -R $(id -u):$(id -g) /w" || true

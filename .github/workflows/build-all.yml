@@ -543,3 +543,10 @@ jobs:
       - name: Remove GPG key
         if: always()
         run: rm -f /tmp/gpg-private.key
+
+      # site/ was written by root in the container; see build-package.yml.
+      - name: Give the workspace back to the runner
+        if: always() && runner.environment == 'self-hosted'
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:/w" "archlinux-${RUNNER_ARCH,,}" \
+            chown -R "$(id -u):$(id -g)" /w || true
