@@ -186,9 +186,21 @@ packages, then the databases, and then deletes the files the new databases no
 longer list. Files whose content is already published are not uploaded again,
 and unchanged packages are reused from there just as from a release.
 
-Packages the caller builds in its own jobs, which the `build-all.yml` job
-`needs`, are published too when their artifact is named `pkg-<name>-<arch>`
-and holds what `build-package.yml` uploads: the package, its `.sig` and
-`<name>.<arch>.aur-hash`. An artifact with only the `.aur-hash` keeps the
-published files it lists, so an expensive build can check the published hash
-and skip itself.
+## Packages that build container images
+
+A package whose `build()` runs `podman build` sets two fields in
+`.github/packages.yml`:
+
+```yaml
+- package_dir: image
+  package_name: my-image
+  container_build: true   # privileged build container, rootless podman as the build user
+  reuse_on_source: true   # rebuild only when the package's own source changes
+```
+
+`container_build` runs the build container privileged, gives the build user
+subordinate ids, puts podman's storage on the runner's disk and frees the
+runner's preinstalled toolchains for the space. `reuse_on_source` drops the
+usual check that every package of the build environment still has the version
+the previous build had, which would otherwise rebuild an image nearly every
+run.

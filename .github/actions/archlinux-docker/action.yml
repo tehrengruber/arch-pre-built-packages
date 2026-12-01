@@ -9,6 +9,12 @@ inputs:
     description: "Volumes to mount in host:container format (one per line)"
     required: false
     default: ""
+  privileged:
+    description: >-
+      'true' to run the container privileged, for builds that run containers
+      themselves (podman build)
+    required: false
+    default: ""
 
 runs:
   using: composite
@@ -90,7 +96,9 @@ runs:
           [ -z "$line" ] && continue
           VOLUME_ARGS="$VOLUME_ARGS -v $line"
         done <<< "${{ inputs.mount }}"
-        docker run --rm $VOLUME_ARGS \
+        EXTRA_ARGS=""
+        [ "${{ inputs.privileged }}" = "true" ] && EXTRA_ARGS="--privileged"
+        docker run --rm $VOLUME_ARGS $EXTRA_ARGS \
           -v /tmp/archlinux-docker-run.sh:/tmp/archlinux-docker-run.sh:ro \
           archlinux-${{ steps.meta.outputs.arch }} \
           bash /tmp/archlinux-docker-run.sh

@@ -101,6 +101,24 @@ on:
         required: false
         type: string
         default: latest
+      container_build:
+        description: >-
+          'true' for a package whose build() runs podman: the build container
+          runs privileged, the build user gets subordinate ids for rootless
+          podman with its storage on the runner's disk, and the runner's
+          preinstalled toolchains are removed to make room for the images
+        required: false
+        type: string
+        default: ""
+      reuse_on_source:
+        description: >-
+          'true' to reuse the previous build whenever its source is unchanged.
+          By default a build is also redone when any package of the build
+          environment changed version since, which for an expensive build
+          means nearly every run.
+        required: false
+        type: string
+        default: ""
     secrets:
       GPG_PRIVATE_KEY:
         description: "GPG private key for signing packages"
@@ -201,10 +219,25 @@ jobs:
           path: deps
           merge-multiple: true
 
+      # Image layers, the saved image and the package's copy of it need more
+      # than a hosted runner has free. And Ubuntu's AppArmor lets unconfined
+      # processes -- a privileged container's -- create user namespaces only
+      # without capabilities, which is no use to rootless podman.
+      - name: Prepare the runner for a container build
+        if: inputs.container_build == 'true'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /usr/local/share/boost "${AGENT_TOOLSDIRECTORY:-}"
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          mkdir -p "$RUNNER_TEMP/containers"
+          df -h /
+
       - name: Build (or reuse) package
-        uses: tehrengruber/arch-pre-built-packages/.github/actions/archlinux-docker@v0.1
+        uses: tehrengruber/arch-pre-built-packages/.github/actions/archlinux-docker@gitlab-publishing
         with:
+          privileged: ${{ inputs.container_build }}
           mount: |
+            ${{ inputs.container_build == 'true' && format('{0}/containers:/var/lib/build-containers', runner.temp) || '' }}
             ${{ github.workspace }}/pkg-out:/pkg-out
             ${{ github.workspace }}/prev:/prev:ro
             ${{ github.workspace }}/deps:/deps:ro
@@ -282,6 +315,24 @@ jobs:
             useradd -m builder
             echo 'builder ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/builder
             as_builder() { sudo -u builder -H "$@"; }
+            if [ "${{ inputs.container_build }}" = "true" ]; then
+              # Rootless podman as the build user: subordinate ids, the
+              # mapping helpers' capabilities (a copied image may have lost
+              # them), and storage on the runner's disk, because overlay
+              # cannot stack on the container's own overlay root.
+              grep -q '^builder:' /etc/subuid || echo 'builder:100000:65536' >> /etc/subuid
+              grep -q '^builder:' /etc/subgid || echo 'builder:100000:65536' >> /etc/subgid
+              setcap cap_setuid=ep /usr/bin/newuidmap
+              setcap cap_setgid=ep /usr/bin/newgidmap
+              chown builder: /var/lib/build-containers
+              install -d -o builder -g builder /home/builder/.config /home/builder/.config/containers
+              printf '[storage]\ndriver = "overlay"\ngraphroot = "/var/lib/build-containers/storage"\nrunroot = "/tmp/build-containers-run"\n' \
+                > /home/builder/.config/containers/storage.conf
+              # No systemd in here to manage cgroups or take events.
+              printf '[engine]\ncgroup_manager = "cgroupfs"\nevents_logger = "file"\n' \
+                > /home/builder/.config/containers/containers.conf
+              chown builder: /home/builder/.config/containers/*.conf
+            fi
             # Via stdin: the key file is only readable by root.
             as_builder gpg --batch --import < /tmp/gpg-private.key
             if [ -n "${{ inputs.pgp_keys }}" ]; then
@@ -326,7 +377,8 @@ jobs:
               PREV_PKG="${PREV_PKGS[0]:-}"
               if [ -n "$PREV_PKG" ] && ls "${PREV_PKGS[@]}" >/dev/null 2>&1; then
                 DRIFT=0
-                while IFS= read -r line; do
+                [ "${{ inputs.reuse_on_source }}" = "true" ] && echo "Source unchanged; reuse_on_source skips the dependency check"
+                [ "${{ inputs.reuse_on_source }}" = "true" ] || while IFS= read -r line; do
                   case "$line" in
                     "installed = "*)
                       ENTRY="${line#installed = }"

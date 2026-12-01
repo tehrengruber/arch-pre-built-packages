@@ -7,13 +7,6 @@ name: Build and release packages (reusable)
 # for pull requests, as the releases are named):
 #
 #   Server = <gitlab_project>/packages/generic/<gitlab_package>/latest
-#
-# Packages the caller builds itself, in jobs this one `needs`, are published
-# alongside when their artifact is named pkg-<name>-<arch> and holds the
-# package, its .sig and <name>.<arch>.aur-hash -- what build-package.yml
-# uploads. With GitLab, an artifact holding only the .aur-hash means: keep the
-# published files it lists; a caller whose build is expensive can check the
-# published hash itself and skip it.
 
 on:
   workflow_call:
@@ -42,7 +35,8 @@ on:
           to build. Each entry has package_name and either package_repo (git
           URL) or package_dir (directory in the calling repo), plus optional
           arch (string or list, defaults to default_arch), depends_on,
-          skip_tests, pgp_keys and override_official.
+          skip_tests, pgp_keys, override_official, container_build and
+          reuse_on_source (see build-package.yml).
         required: false
         type: string
         default: .github/packages.yml
@@ -253,7 +247,7 @@ jobs:
     # Full path + ref (not ./): a relative ref in a reusable workflow resolves
     # against the repo that started the run, so cross-repo callers would not
     # find it. Keep this pinned to the same tag as the action refs.
-    uses: tehrengruber/arch-pre-built-packages/.github/workflows/build-package.yml@v0.8
+    uses: tehrengruber/arch-pre-built-packages/.github/workflows/build-package.yml@gitlab-publishing
     with:
       runner: ${{ matrix.runner }}
       arch: ${{ matrix.arch }}
@@ -264,6 +258,8 @@ jobs:
       pgp_keys: ${{ matrix.pgp_keys }}
       skip_tests: ${{ matrix.skip_tests }}
       override_official: ${{ matrix.override_official }}
+      container_build: ${{ matrix.container_build }}
+      reuse_on_source: ${{ matrix.reuse_on_source }}
       extra_repos: ${{ inputs.extra_repos }}
       extra_repo_keys: ${{ inputs.extra_repo_keys }}
       dependency_artifacts: ${{ matrix.dependency_artifacts }}
@@ -287,7 +283,7 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.prepare-packages.outputs.stage1) }}
-    uses: tehrengruber/arch-pre-built-packages/.github/workflows/build-package.yml@v0.8
+    uses: tehrengruber/arch-pre-built-packages/.github/workflows/build-package.yml@gitlab-publishing
     with:
       runner: ${{ matrix.runner }}
       arch: ${{ matrix.arch }}
@@ -298,6 +294,8 @@ jobs:
       pgp_keys: ${{ matrix.pgp_keys }}
       skip_tests: ${{ matrix.skip_tests }}
       override_official: ${{ matrix.override_official }}
+      container_build: ${{ matrix.container_build }}
+      reuse_on_source: ${{ matrix.reuse_on_source }}
       extra_repos: ${{ inputs.extra_repos }}
       extra_repo_keys: ${{ inputs.extra_repo_keys }}
       dependency_artifacts: ${{ matrix.dependency_artifacts }}
@@ -318,7 +316,7 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.prepare-packages.outputs.stage2) }}
-    uses: tehrengruber/arch-pre-built-packages/.github/workflows/build-package.yml@v0.8
+    uses: tehrengruber/arch-pre-built-packages/.github/workflows/build-package.yml@gitlab-publishing
     with:
       runner: ${{ matrix.runner }}
       arch: ${{ matrix.arch }}
@@ -329,6 +327,8 @@ jobs:
       pgp_keys: ${{ matrix.pgp_keys }}
       skip_tests: ${{ matrix.skip_tests }}
       override_official: ${{ matrix.override_official }}
+      container_build: ${{ matrix.container_build }}
+      reuse_on_source: ${{ matrix.reuse_on_source }}
       extra_repos: ${{ inputs.extra_repos }}
       extra_repo_keys: ${{ inputs.extra_repo_keys }}
       dependency_artifacts: ${{ matrix.dependency_artifacts }}
@@ -367,35 +367,6 @@ jobs:
           pattern: pkg-*
           path: packages
           merge-multiple: true
-
-      # A package whose artifact holds only its .aur-hash was not rebuilt by
-      # the caller (see the top of this file): take the files it lists from
-      # where they are published.
-      - name: Fetch packages kept as published
-        if: inputs.gitlab_project != ''
-        run: |
-          set -euo pipefail
-          [ -n "$GITLAB_TOKEN" ] || { echo "::error::publishing to GitLab needs the GITLAB_TOKEN secret"; exit 1; }
-          # This run's version first, then latest: a pull request's first
-          # build keeps what main published.
-          get() {
-            local v
-            for v in $(printf '%s\n' "$GITLAB_VERSION" latest | awk '!seen[$0]++'); do
-              curl -fsS --retry 3 --header "PRIVATE-TOKEN: $GITLAB_TOKEN" -o "packages/$1" \
-                "$GITLAB_PROJECT/packages/generic/$GITLAB_PACKAGE/$v/$1" 2>/dev/null && return 0
-            done
-            echo "::error::$1 is published neither in $GITLAB_VERSION nor in latest"
-            return 1
-          }
-          shopt -s nullglob
-          for hash_file in packages/*.aur-hash; do
-            mapfile -t files < <(tail -n +2 "$hash_file")
-            missing=0
-            for f in "${files[@]}"; do [ -f "packages/$f" ] || missing=1; done
-            [ "$missing" = 1 ] || continue
-            echo "keeping the published $(basename "$hash_file" .aur-hash)"
-            for f in "${files[@]}"; do get "$f"; get "$f.sig"; done
-          done
 
       - name: Initial setup
         env:
@@ -446,6 +417,7 @@ jobs:
           REPO_DB_NAME: ${{ inputs.repo_db_name }}
         run: |
           set -euo pipefail
+          [ -n "$GITLAB_TOKEN" ] || { echo "::error::publishing to GitLab needs the GITLAB_TOKEN secret"; exit 1; }
           api() { curl --fail-with-body -sS --retry 3 --header "PRIVATE-TOKEN: $GITLAB_TOKEN" "$@"; }
           base="$GITLAB_PROJECT/packages/generic/$GITLAB_PACKAGE/$GITLAB_VERSION"
 
