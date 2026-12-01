@@ -26,8 +26,8 @@ on:
           Path (relative to the repo root) of a YAML file listing the packages
           to build. Each entry has package_name and either package_repo (git
           URL) or package_dir (directory in the calling repo), plus optional
-          arch (string or list, defaults to default_arch), skip_tests,
-          pgp_keys and override_official.
+          arch (string or list, defaults to default_arch), depends_on,
+          skip_tests, pgp_keys and override_official.
         required: false
         type: string
         default: .github/packages.yml
@@ -132,7 +132,9 @@ jobs:
   prepare-packages:
     runs-on: ubuntu-latest
     outputs:
-      packages: ${{ steps.parse.outputs.packages }}
+      stage0: ${{ steps.parse.outputs.stage0 }}
+      stage1: ${{ steps.parse.outputs.stage1 }}
+      stage2: ${{ steps.parse.outputs.stage2 }}
       archs: ${{ steps.parse.outputs.archs }}
       arch_list: ${{ steps.parse.outputs.arch_list }}
       default_runner: ${{ steps.parse.outputs.default_runner }}
@@ -156,12 +158,39 @@ jobs:
             exit 1
           fi
           # One matrix entry per (package, arch); `arch` may be a string or a list.
+          # A package's stage is the length of its longest depends_on chain: each
+          # stage is built after the previous one, so the packages it depends on
+          # are this run's artifacts by then. dependency_artifacts is the
+          # download-artifact pattern for those of the entry's arch (or, for a
+          # package built for one arch only, e.g. an arch=any one, of that arch).
           PACKAGES=$(echo "$PACKAGES" | jq -c --arg def "$DEFAULT_ARCH" --argjson runners "$RUNNERS" '
+            (map({key: .package_name, value: (.depends_on // [])}) | from_entries) as $deps
+            | def stage($n; $path):
+                if any($path[]; . == $n) then error("depends_on cycle: \($path + [$n] | join(" -> "))")
+                elif ($deps | has($n) | not) then error("\($path[-1]): depends_on unknown package \($n)")
+                else [$deps[$n][] | stage(.; $path + [$n]) + 1] | max // 0 end;
             [.[] | . as $p
               | ($p.arch // $def | if type == "array" then .[] else . end) as $a
               | if $runners | has($a) then $p + {arch: $a, runner: $runners[$a]}
-                else error("\($p.package_name): unsupported arch \($a)") end]')
-          echo "packages=$PACKAGES" >> "$GITHUB_OUTPUT"
+                else error("\($p.package_name): unsupported arch \($a)") end]
+            | . as $all
+            | map(. as $e | $e + {
+                stage: stage($e.package_name; []),
+                dependency_artifacts: ([($e.depends_on // [])[] as $d
+                    | [$all[] | select(.package_name == $d) | .arch] as $archs
+                    | if any($archs[]; . == $e.arch) then "\($d)-\($e.arch)"
+                      elif ($archs | length) == 1 then "\($d)-\($archs[0])"
+                      else error("\($e.package_name) (\($e.arch)): \($d) is not built for \($e.arch)") end]
+                  | if length == 0 then "" elif length == 1 then "pkg-\(.[0])" else "pkg-{\(join(","))}" end)
+              })')
+          MAX_STAGE=$(echo "$PACKAGES" | jq '[.[].stage] | max')
+          if [ "$MAX_STAGE" -gt 2 ]; then
+            echo "::error::depends_on chains are limited to 3 stages, got $((MAX_STAGE + 1))"
+            exit 1
+          fi
+          for n in 0 1 2; do
+            echo "stage$n=$(echo "$PACKAGES" | jq -c --argjson n $n '[.[] | select(.stage == $n)]')" >> "$GITHUB_OUTPUT"
+          done
           echo "archs=$(echo "$PACKAGES" | jq -c '[.[] | {arch, runner}] | unique')" >> "$GITHUB_OUTPUT"
           echo "arch_list=$(echo "$PACKAGES" | jq -r '[.[].arch] | unique | join(" ")')" >> "$GITHUB_OUTPUT"
           echo "default_runner=$(echo "$RUNNERS" | jq -r --arg a "$DEFAULT_ARCH" '.[$a]')" >> "$GITHUB_OUTPUT"
@@ -171,7 +200,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.prepare-packages.outputs.packages) }}
+        include: ${{ fromJSON(needs.prepare-packages.outputs.stage0) }}
     # Full path + ref (not ./): a relative ref in a reusable workflow resolves
     # against the repo that started the run, so cross-repo callers would not
     # find it. Keep this pinned to the same tag as the action refs.
@@ -188,12 +217,71 @@ jobs:
       override_official: ${{ matrix.override_official }}
       extra_repos: ${{ inputs.extra_repos }}
       extra_repo_keys: ${{ inputs.extra_repo_keys }}
+      dependency_artifacts: ${{ matrix.dependency_artifacts }}
+    secrets:
+      GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+
+  # Packages with depends_on, stage by stage (see prepare-packages). Not
+  # skipped when builds of the previous stage failed: packages that don't need
+  # them still build, the others fail on the missing dependency.
+  build-packages-1:
+    needs: [build-image, create-temp-release, prepare-packages, build-packages]
+    if: >-
+      !cancelled() && needs.prepare-packages.outputs.stage1 != '[]'
+      && needs.build-image.result == 'success' && needs.create-temp-release.result == 'success'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.prepare-packages.outputs.stage1) }}
+    uses: tehrengruber/arch-pre-built-packages/.github/workflows/build-package.yml@v0.7
+    with:
+      runner: ${{ matrix.runner }}
+      arch: ${{ matrix.arch }}
+      package_repo: ${{ matrix.package_repo }}
+      package_dir: ${{ matrix.package_dir }}
+      package_name: ${{ matrix.package_name }}
+      release_tag: ${{ needs.create-temp-release.outputs.tag }}
+      pgp_keys: ${{ matrix.pgp_keys }}
+      skip_tests: ${{ matrix.skip_tests }}
+      override_official: ${{ matrix.override_official }}
+      extra_repos: ${{ inputs.extra_repos }}
+      extra_repo_keys: ${{ inputs.extra_repo_keys }}
+      dependency_artifacts: ${{ matrix.dependency_artifacts }}
+    secrets:
+      GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+
+  build-packages-2:
+    needs: [build-image, create-temp-release, prepare-packages, build-packages-1]
+    if: >-
+      !cancelled() && needs.prepare-packages.outputs.stage2 != '[]'
+      && needs.build-image.result == 'success' && needs.create-temp-release.result == 'success'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.prepare-packages.outputs.stage2) }}
+    uses: tehrengruber/arch-pre-built-packages/.github/workflows/build-package.yml@v0.7
+    with:
+      runner: ${{ matrix.runner }}
+      arch: ${{ matrix.arch }}
+      package_repo: ${{ matrix.package_repo }}
+      package_dir: ${{ matrix.package_dir }}
+      package_name: ${{ matrix.package_name }}
+      release_tag: ${{ needs.create-temp-release.outputs.tag }}
+      pgp_keys: ${{ matrix.pgp_keys }}
+      skip_tests: ${{ matrix.skip_tests }}
+      override_official: ${{ matrix.override_official }}
+      extra_repos: ${{ inputs.extra_repos }}
+      extra_repo_keys: ${{ inputs.extra_repo_keys }}
+      dependency_artifacts: ${{ matrix.dependency_artifacts }}
     secrets:
       GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
 
   deploy-site:
-    needs: [create-temp-release, prepare-packages, build-image, build-packages]
-    if: needs.create-temp-release.outputs.tag != ''
+    needs: [create-temp-release, prepare-packages, build-image, build-packages, build-packages-1, build-packages-2]
+    # Stages without packages are skipped, which would skip this job by default.
+    if: >-
+      !cancelled() && !contains(needs.*.result, 'failure')
+      && needs.create-temp-release.outputs.tag != ''
     runs-on: ${{ needs.prepare-packages.outputs.default_runner }}
     steps:
       - name: Checkout

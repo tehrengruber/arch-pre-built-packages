@@ -115,3 +115,22 @@ official repos have caught up with ignores them.
 Each `extra_repo_keys` line is `<fingerprint> [<url>]`. Only the key with
 that full fingerprint is trusted, so a tampered key file cannot slip in a
 different key; without a URL the key comes from the keyserver.
+
+## Packages depending on each other
+
+When a package in `.github/packages.yml` needs another one from the same file,
+name it in `depends_on`:
+
+```yaml
+- package_repo: https://aur.archlinux.org/foo.git
+  package_name: foo
+- package_repo: https://aur.archlinux.org/bar.git
+  package_name: bar
+  depends_on: [foo]
+```
+
+`bar` then builds after `foo` in the same run, against that fresh `foo` build.
+It doesn't wait for the release, whose database is only written at the end.
+Packages are built in up to three stages; a failed dependency fails only the
+packages that need it.
+

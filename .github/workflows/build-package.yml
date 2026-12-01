@@ -55,6 +55,14 @@ on:
         required: false
         type: string
         default: ""
+      dependency_artifacts:
+        description: >-
+          download-artifact pattern of package artifacts from earlier jobs of
+          this run to install dependencies from (set by build-all.yml for
+          depends_on). They take precedence over every other repo.
+        required: false
+        type: string
+        default: ""
       override_official:
         description: >-
           'true' to allow building a package the official repos ship at the
@@ -97,7 +105,7 @@ jobs:
           REPO: ${{ github.repository }}
           TEMP_TAG: ${{ inputs.release_tag }}
         run: |
-          mkdir -p prev pkg-out
+          mkdir -p prev pkg-out deps
           if [ -n "$TEMP_TAG" ]; then
             WITHOUT_PREFIX="${TEMP_TAG#pending-}"
             FINAL_TAG="${WITHOUT_PREFIX%-*}"
@@ -121,18 +129,39 @@ jobs:
             fi
           done
 
+      - name: Download dependencies built in this run
+        if: inputs.dependency_artifacts != ''
+        uses: actions/download-artifact@v8
+        with:
+          pattern: ${{ inputs.dependency_artifacts }}
+          path: deps
+          merge-multiple: true
+
       - name: Build (or reuse) package
         uses: tehrengruber/arch-pre-built-packages/.github/actions/archlinux-docker@v0.1
         with:
           mount: |
             ${{ github.workspace }}/pkg-out:/pkg-out
             ${{ github.workspace }}/prev:/prev:ro
+            ${{ github.workspace }}/deps:/deps:ro
             ${{ github.workspace }}:/src:ro
             ${{ runner.temp }}/extra:/extra:ro
             /tmp/gpg-private.key:/tmp/gpg-private.key:ro
           run: |
             # The obsolete check below must only see the official repos.
             cp /etc/pacman.conf /etc/pacman.official.conf
+            # Packages built earlier in this run (depends_on), as a local repo
+            # before [core]: makepkg -s then takes these fresh builds over any
+            # other version, and only the (split) packages it actually needs.
+            DEP_PKGS=$(find /deps -maxdepth 1 -name '*.pkg.tar.*' \! -name '*.sig')
+            if [ -n "$DEP_PKGS" ]; then
+              mkdir /run-deps
+              cp $DEP_PKGS /run-deps/
+              repo-add -q /run-deps/run-deps.db.tar.gz /run-deps/*.pkg.tar.*
+              # Signed by this run's own key, which pacman's keyring lacks; they
+              # come straight from this run's artifacts.
+              sed -i '0,/^\[core\]/s//[run-deps]\nSigLevel = Never\nServer = file:\/\/\/run-deps\n\n[core]/' /etc/pacman.conf
+            fi
             # Extra repos go after the official ones, which thus take precedence.
             # Trust is pinned by the fingerprint, never by what the URL serves.
             while read -r fpr url; do
