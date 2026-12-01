@@ -12,9 +12,15 @@ permissions:
 jobs:
   # Keep the job id "build": branch protection requires the "build / build" check.
   build:
-    uses: tehrengruber/arch-pre-built-packages/.github/workflows/pkg-repo-build.yml@v0.6
+    uses: tehrengruber/arch-pre-built-packages/.github/workflows/pkg-repo-build.yml@v0.7
     # Builds every architecture in the PKGBUILD's arch=() natively; set
     # archs: "x86_64 aarch64" (or any) to override.
     with:
       check_package: foo
       expected_files: usr/bin/foo usr/lib/systemd/system/foo.service
+      # To install dependencies from arch-pre-built-packages (or another repo):
+      # extra_repos: |
+      #   arch-pre-built https://github.com/tehrengruber/arch-pre-built-packages/releases/download/latest x86_64
+      #   arch-pre-built-aarch64 https://github.com/tehrengruber/arch-pre-built-packages/releases/download/latest aarch64
+      # extra_repo_keys: |
+      #   https://github.com/tehrengruber/arch-pre-built-packages/releases/download/latest/arch-pre-built.gpg

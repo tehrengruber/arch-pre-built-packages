@@ -31,6 +31,19 @@ on:
         required: false
         type: string
         default: .github/packages.yml
+      extra_repos:
+        description: >-
+          Additional pacman repos to install dependencies from, for every
+          package. One per line: "<name> <server> [<arch>...]"; see
+          build-package.yml.
+        required: false
+        type: string
+        default: ""
+      extra_repo_keys:
+        description: "URLs of the keys signing extra_repos, one per line"
+        required: false
+        type: string
+        default: ""
       repo_db_name:
         description: "Base name of the published repo (creates <name>.db.tar.gz and <name>.gpg)"
         required: true
@@ -171,6 +184,8 @@ jobs:
       pgp_keys: ${{ matrix.pgp_keys }}
       skip_tests: ${{ matrix.skip_tests }}
       override_official: ${{ matrix.override_official }}
+      extra_repos: ${{ inputs.extra_repos }}
+      extra_repo_keys: ${{ inputs.extra_repo_keys }}
     secrets:
       GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
 

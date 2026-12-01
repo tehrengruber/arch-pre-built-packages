@@ -58,6 +58,22 @@ on:
         required: false
         type: string
         default: ""
+      extra_repos:
+        description: >-
+          Additional pacman repos to install dependencies from, one per line:
+          "<name> <server> [<arch>...]". <name> is the database name, the
+          optional archs restrict the line to builds on those architectures.
+          They are added after the official repos, so those win on equal names.
+        required: false
+        type: string
+        default: ""
+      extra_repo_keys:
+        description: >-
+          URLs of the keys signing extra_repos' packages and databases, one per
+          line. Each key is added to pacman's keyring and locally signed.
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -115,12 +131,39 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - name: Write extra repos
+        # Via files: inputs pasted into the container script would be parsed as code.
+        run: |
+          mkdir -p "$RUNNER_TEMP/extra"
+          printf '%s\n' "$EXTRA_REPOS" > "$RUNNER_TEMP/extra/repos"
+          printf '%s\n' "$EXTRA_REPO_KEYS" > "$RUNNER_TEMP/extra/keys"
+        env:
+          EXTRA_REPOS: ${{ inputs.extra_repos }}
+          EXTRA_REPO_KEYS: ${{ inputs.extra_repo_keys }}
+
       - name: Build the package
         uses: tehrengruber/arch-pre-built-packages/.github/actions/archlinux-docker@v0.6
         with:
           mount: |
             ${{ github.workspace }}:/src:ro
+            ${{ runner.temp }}/extra:/extra:ro
           run: |
+            # Extra repos go after the official ones, which thus take precedence.
+            while read -r url; do
+              [ -n "$url" ] || continue
+              curl -fsSL "$url" -o /tmp/repo-key
+              pacman-key --add /tmp/repo-key
+              # Sign the primary keys only, not their subkeys.
+              for fpr in $(gpg --show-keys --with-colons /tmp/repo-key \
+                  | awk -F: '$1 == "pub" { p = 1 } $1 == "fpr" && p { print $10; p = 0 }'); do
+                pacman-key --lsign-key "$fpr"
+              done
+            done < /extra/keys
+            while read -r name server archs; do
+              [ -n "$name" ] || continue
+              [ -z "$archs" ] || [[ " $archs " == *" $(uname -m) "* ]] || continue
+              printf '\n[%s]\nServer = %s\n' "$name" "$server" >> /etc/pacman.conf
+            done < /extra/repos
             # The cached image's sync DB can be up to a day old; mirrors drop
             # superseded packages, so installing deps from it 404s.
             pacman -Syu --noconfirm

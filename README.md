@@ -91,3 +91,23 @@ To set up a new package repo:
 4. Add the repo to [`.github/packages.yml`](.github/packages.yml) so it is
    published here.
 
+## Depending on packages from other repos
+
+`build-all.yml` and `pkg-repo-build.yml` take `extra_repos` and
+`extra_repo_keys` inputs, so a package can depend on one built here (or in any
+other pacman repo):
+
+```yaml
+    with:
+      extra_repos: |
+        arch-pre-built https://github.com/tehrengruber/arch-pre-built-packages/releases/download/latest x86_64
+        arch-pre-built-aarch64 https://github.com/tehrengruber/arch-pre-built-packages/releases/download/latest aarch64
+      extra_repo_keys: |
+        https://github.com/tehrengruber/arch-pre-built-packages/releases/download/latest/arch-pre-built.gpg
+```
+
+Each `extra_repos` line is `<database name> <server> [<arch>...]`; the
+architectures restrict it to builds for those, here because the aarch64
+database has a different name. The repos come after `[core]` and `[extra]`,
+so official packages win on equal names, and the check for packages the
+official repos have caught up with ignores them.
