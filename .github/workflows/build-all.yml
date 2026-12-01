@@ -458,6 +458,7 @@ jobs:
               # curl's progress goes to a file of its own, which report()
               # reads; the file is removed when the upload is done.
               local stats bytes secs speed
+              stat -c %s "$file" > "$sizes/$name"
               : > "$progress/$name"
               if ! stats=$(curl --fail-with-body -S --retry 3 --progress-bar \
                              --header "PRIVATE-TOKEN: $GITLAB_TOKEN" \
@@ -469,6 +470,7 @@ jobs:
                 # curl's own message follows the last progress bar on its line.
                 tr '\r' '\n' < "$progress/$name" | grep -o 'curl: .*' || true
                 cat "$responses/$name" 2>/dev/null && echo || true
+                rm -f "$progress/$name"
                 return 1
               fi
               rm -f "$progress/$name"
@@ -481,19 +483,29 @@ jobs:
             fi
           }
           human() { numfmt --to=iec --suffix=B "${1%.*}"; }
-          # Every 30 seconds, how far each running upload has got, from the
-          # last percentage curl wrote to its progress file.
+          # Every $interval seconds, how far each running upload has got --
+          # the last percentage curl wrote to its progress file -- and how
+          # fast it went since the line before, from the file's size.
+          interval=30
           report() {
-            local f pct line
-            while sleep 30; do
-              line=""
+            local f name pct size bytes rate total line
+            local -A last=()
+            while sleep "$interval"; do
+              line="" total=0
               for f in "$progress"/*; do
+                name=$(basename "$f")
                 # || true: before curl's first percentage grep finds none,
                 # which under -e and pipefail would end this loop for good.
                 pct=$(tr '\r' '\n' < "$f" | grep -o '[0-9.]*%' | tail -1 || true)
-                line+="  $(basename "$f") ${pct:-0%}"
+                pct=${pct%\%}
+                size=$(cat "$sizes/$name")
+                bytes=$(awk -v p="${pct:-0}" -v s="$size" 'BEGIN { printf "%d", p * s / 100 }')
+                rate=$(( (bytes - ${last[$name]:-0}) / interval ))
+                last[$name]=$bytes
+                total=$((total + rate))
+                line+="  $name ${pct:-0}% $(human "$rate")/s"
               done
-              [ -z "$line" ] || echo "uploading:$line"
+              [ -z "$line" ] || echo "uploading at $(human "$total")/s:$line"
             done
           }
           # One connection tops out well below what a link carries in
@@ -506,7 +518,7 @@ jobs:
             kill "$reporter" 2>/dev/null || true
             [ "$failed" = 0 ]
           }
-          progress=$(mktemp -d) responses=$(mktemp -d)
+          progress=$(mktemp -d) responses=$(mktemp -d) sizes=$(mktemp -d)
 
           shopt -s nullglob
           publish_all packages/* site/*.gpg
