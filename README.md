@@ -151,3 +151,44 @@ their `.sig`. The signatures are required: pin the signing key in the
 `extra_repo_keys` input of `build-all.yml`. URL dependencies don't wait for
 anything, so they must exist when the run starts.
 
+
+## Publishing to GitLab
+
+`build-all.yml` can publish the repo to the generic package registry of a
+GitLab project instead of to GitHub releases:
+
+```yaml
+jobs:
+  build:
+    uses: tehrengruber/arch-pre-built-packages/.github/workflows/build-all.yml@v0.8
+    with:
+      repo_db_name: my-repo
+      gitlab_project: https://gitlab.example.com/api/v4/projects/group%2Fproject
+    secrets:
+      GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+      GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}   # project access token, Maintainer, scope api
+```
+
+The repo is then the package version `latest`, and pull requests are
+published as `pr<N>`, as the releases are. pacman points at a version
+directly:
+
+```ini
+[my-repo]
+Server = https://gitlab.example.com/api/v4/projects/group%2Fproject/packages/generic/my-repo/latest
+```
+
+For a private project, put a deploy token with `read_package_registry` in the
+URL: `https://<user>:<token>@gitlab.example.com/...`.
+
+There is no pending release and nothing to promote: the last job uploads the
+packages, then the databases, and then deletes the files the new databases no
+longer list. Files whose content is already published are not uploaded again,
+and unchanged packages are reused from there just as from a release.
+
+Packages the caller builds in its own jobs, which the `build-all.yml` job
+`needs`, are published too when their artifact is named `pkg-<name>-<arch>`
+and holds what `build-package.yml` uploads: the package, its `.sig` and
+`<name>.<arch>.aur-hash`. An artifact with only the `.aur-hash` keeps the
+published files it lists, so an expensive build can check the published hash
+and skip itself.

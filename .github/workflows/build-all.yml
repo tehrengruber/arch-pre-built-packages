@@ -1,5 +1,20 @@
 name: Build and release packages (reusable)
 
+# Builds the packages in packages_file and publishes them as a signed pacman
+# repo: as GitHub release assets (the default; promote-release.yml then moves
+# the pending release to its tag), or, with gitlab_project, in the generic
+# package registry of a GitLab project, as package version `latest` (pr<N>
+# for pull requests, as the releases are named):
+#
+#   Server = <gitlab_project>/packages/generic/<gitlab_package>/latest
+#
+# Packages the caller builds itself, in jobs this one `needs`, are published
+# alongside when their artifact is named pkg-<name>-<arch> and holds the
+# package, its .sig and <name>.<arch>.aur-hash -- what build-package.yml
+# uploads. With GitLab, an artifact holding only the .aur-hash means: keep the
+# published files it lists; a caller whose build is expensive can check the
+# published hash itself and skip it.
+
 on:
   workflow_call:
     inputs:
@@ -50,12 +65,30 @@ on:
         description: "Base name of the published repo (creates <name>.db.tar.gz and <name>.gpg)"
         required: true
         type: string
+      gitlab_project:
+        description: >-
+          Publish to this GitLab project instead of GitHub releases: its API
+          URL, e.g. https://gitlab.example.com/api/v4/projects/group%2Fproject.
+          Needs the GITLAB_TOKEN secret.
+        required: false
+        type: string
+        default: ""
+      gitlab_package:
+        description: "Generic package in gitlab_project to publish to (default: repo_db_name)"
+        required: false
+        type: string
+        default: ""
     secrets:
       # Callers in a different org/enterprise cannot use `secrets: inherit`; they
       # must pass GPG_PRIVATE_KEY explicitly.
       GPG_PRIVATE_KEY:
         description: "GPG private key for signing packages"
         required: true
+      GITLAB_TOKEN:
+        description: >-
+          GitLab project access token for gitlab_project: Maintainer, scope
+          api. Uploads, and deletes the files a publish supersedes.
+        required: false
 
 permissions:
   contents: write
@@ -75,10 +108,14 @@ jobs:
         with:
           run: "true"
 
+  # Decides where this run publishes: the final tag (latest, pr<N>) and, for
+  # GitHub, the pending release the builds upload into. Neither output is set
+  # when the run publishes nothing.
   create-temp-release:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
+      final_tag: ${{ steps.tag.outputs.final_tag }}
     steps:
       - name: Create temporary release
         id: tag
@@ -91,6 +128,7 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
+          GITLAB_PROJECT: ${{ inputs.gitlab_project }}
         run: |
           DEFAULT_BRANCH=$(gh api "repos/$REPO" --jq .default_branch)
           if [ "$EVENT_NAME" = "pull_request" ]; then
@@ -108,6 +146,11 @@ jobs:
           fi
           if [ "$TARGET" != "$CURRENT" ]; then
             echo "Triggering SHA $TARGET is no longer head ($CURRENT) — stale re-run, skipping release"
+            exit 0
+          fi
+          echo "final_tag=$FINAL_TAG" >> "$GITHUB_OUTPUT"
+          if [ -n "$GITLAB_PROJECT" ]; then
+            echo "Publishing to GitLab as $FINAL_TAG; no release"
             exit 0
           fi
           TEMP_TAG="pending-$FINAL_TAG-$RUN_ID"
@@ -210,7 +253,7 @@ jobs:
     # Full path + ref (not ./): a relative ref in a reusable workflow resolves
     # against the repo that started the run, so cross-repo callers would not
     # find it. Keep this pinned to the same tag as the action refs.
-    uses: tehrengruber/arch-pre-built-packages/.github/workflows/build-package.yml@v0.7
+    uses: tehrengruber/arch-pre-built-packages/.github/workflows/build-package.yml@v0.8
     with:
       runner: ${{ matrix.runner }}
       arch: ${{ matrix.arch }}
@@ -225,8 +268,12 @@ jobs:
       extra_repo_keys: ${{ inputs.extra_repo_keys }}
       dependency_artifacts: ${{ matrix.dependency_artifacts }}
       dependency_urls: ${{ matrix.dependency_urls }}
+      gitlab_project: ${{ inputs.gitlab_project }}
+      gitlab_package: ${{ inputs.gitlab_package || inputs.repo_db_name }}
+      gitlab_version: ${{ needs.create-temp-release.outputs.final_tag || 'latest' }}
     secrets:
       GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+      GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
 
   # Packages with depends_on, stage by stage (see prepare-packages). Not
   # skipped when builds of the previous stage failed: packages that don't need
@@ -240,7 +287,7 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.prepare-packages.outputs.stage1) }}
-    uses: tehrengruber/arch-pre-built-packages/.github/workflows/build-package.yml@v0.7
+    uses: tehrengruber/arch-pre-built-packages/.github/workflows/build-package.yml@v0.8
     with:
       runner: ${{ matrix.runner }}
       arch: ${{ matrix.arch }}
@@ -255,8 +302,12 @@ jobs:
       extra_repo_keys: ${{ inputs.extra_repo_keys }}
       dependency_artifacts: ${{ matrix.dependency_artifacts }}
       dependency_urls: ${{ matrix.dependency_urls }}
+      gitlab_project: ${{ inputs.gitlab_project }}
+      gitlab_package: ${{ inputs.gitlab_package || inputs.repo_db_name }}
+      gitlab_version: ${{ needs.create-temp-release.outputs.final_tag || 'latest' }}
     secrets:
       GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+      GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
 
   build-packages-2:
     needs: [build-image, create-temp-release, prepare-packages, build-packages-1]
@@ -267,7 +318,7 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.prepare-packages.outputs.stage2) }}
-    uses: tehrengruber/arch-pre-built-packages/.github/workflows/build-package.yml@v0.7
+    uses: tehrengruber/arch-pre-built-packages/.github/workflows/build-package.yml@v0.8
     with:
       runner: ${{ matrix.runner }}
       arch: ${{ matrix.arch }}
@@ -282,16 +333,30 @@ jobs:
       extra_repo_keys: ${{ inputs.extra_repo_keys }}
       dependency_artifacts: ${{ matrix.dependency_artifacts }}
       dependency_urls: ${{ matrix.dependency_urls }}
+      gitlab_project: ${{ inputs.gitlab_project }}
+      gitlab_package: ${{ inputs.gitlab_package || inputs.repo_db_name }}
+      gitlab_version: ${{ needs.create-temp-release.outputs.final_tag || 'latest' }}
     secrets:
       GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+      GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
 
   deploy-site:
     needs: [create-temp-release, prepare-packages, build-image, build-packages, build-packages-1, build-packages-2]
     # Stages without packages are skipped, which would skip this job by default.
     if: >-
       !cancelled() && !contains(needs.*.result, 'failure')
-      && needs.create-temp-release.outputs.tag != ''
+      && needs.create-temp-release.outputs.final_tag != ''
     runs-on: ${{ needs.prepare-packages.outputs.default_runner }}
+    # Two publishes to one GitLab version interleaving would each prune what
+    # the other uploaded. (A GitHub pending release is per run anyway.)
+    concurrency:
+      group: deploy-site-${{ github.repository }}-${{ needs.create-temp-release.outputs.final_tag }}
+      cancel-in-progress: false
+    env:
+      GITLAB_PROJECT: ${{ inputs.gitlab_project }}
+      GITLAB_PACKAGE: ${{ inputs.gitlab_package || inputs.repo_db_name }}
+      GITLAB_VERSION: ${{ needs.create-temp-release.outputs.final_tag }}
+      GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -302,6 +367,35 @@ jobs:
           pattern: pkg-*
           path: packages
           merge-multiple: true
+
+      # A package whose artifact holds only its .aur-hash was not rebuilt by
+      # the caller (see the top of this file): take the files it lists from
+      # where they are published.
+      - name: Fetch packages kept as published
+        if: inputs.gitlab_project != ''
+        run: |
+          set -euo pipefail
+          [ -n "$GITLAB_TOKEN" ] || { echo "::error::publishing to GitLab needs the GITLAB_TOKEN secret"; exit 1; }
+          # This run's version first, then latest: a pull request's first
+          # build keeps what main published.
+          get() {
+            local v
+            for v in $(printf '%s\n' "$GITLAB_VERSION" latest | awk '!seen[$0]++'); do
+              curl -fsS --retry 3 --header "PRIVATE-TOKEN: $GITLAB_TOKEN" -o "packages/$1" \
+                "$GITLAB_PROJECT/packages/generic/$GITLAB_PACKAGE/$v/$1" 2>/dev/null && return 0
+            done
+            echo "::error::$1 is published neither in $GITLAB_VERSION nor in latest"
+            return 1
+          }
+          shopt -s nullglob
+          for hash_file in packages/*.aur-hash; do
+            mapfile -t files < <(tail -n +2 "$hash_file")
+            missing=0
+            for f in "${files[@]}"; do [ -f "packages/$f" ] || missing=1; done
+            [ "$missing" = 1 ] || continue
+            echo "keeping the published $(basename "$hash_file" .aur-hash)"
+            for f in "${files[@]}"; do get "$f"; get "$f.sig"; done
+          done
 
       - name: Initial setup
         env:
@@ -332,12 +426,99 @@ jobs:
             done
 
       - name: Upload to release
+        if: inputs.gitlab_project == ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           # --clobber: a re-run of this run uploads into the same pending release.
           gh release upload "${{ needs.create-temp-release.outputs.tag }}" site/* \
             --repo "${{ github.repository }}" --clobber
+
+      # Packages first and the databases last, so a database never names a
+      # file that is not there yet. A file already published with the same
+      # content is kept rather than uploaded again; everything the new
+      # databases do not account for is deleted afterwards. GitLab serves the
+      # newest of several files with one name, so the switch-over is the
+      # database upload itself.
+      - name: Upload to GitLab
+        if: inputs.gitlab_project != ''
+        env:
+          REPO_DB_NAME: ${{ inputs.repo_db_name }}
+        run: |
+          set -euo pipefail
+          api() { curl --fail-with-body -sS --retry 3 --header "PRIVATE-TOKEN: $GITLAB_TOKEN" "$@"; }
+          base="$GITLAB_PROJECT/packages/generic/$GITLAB_PACKAGE/$GITLAB_VERSION"
+
+          package_id() {
+            api "$GITLAB_PROJECT/packages?package_type=generic&package_name=$GITLAB_PACKAGE&per_page=100" \
+              | jq -r --arg n "$GITLAB_PACKAGE" --arg v "$GITLAB_VERSION" \
+                  '[.[] | select(.name == $n and .version == $v)][0].id // empty'
+          }
+          # All files of the package version, as JSON lines: {id, file_name, file_sha256}.
+          package_files() {
+            local page=1 batch
+            while :; do
+              batch=$(api "$GITLAB_PROJECT/packages/$1/package_files?per_page=100&page=$page")
+              [ "$(echo "$batch" | jq length)" -gt 0 ] || break
+              echo "$batch" | jq -c '.[] | {id, file_name, file_sha256}'
+              page=$((page + 1))
+            done
+          }
+
+          : > existing.jsonl
+          pid=$(package_id)
+          [ -z "$pid" ] || package_files "$pid" > existing.jsonl
+          : > keep.txt
+
+          # One file: keep the published copy when the one GitLab serves (the
+          # newest of that name) has this content, upload it otherwise.
+          publish() {
+            local file=$1 name sha id
+            name=$(basename "$file")
+            sha=$(sha256sum < "$file" | cut -d' ' -f1)
+            id=$(jq -rs --arg n "$name" \
+                   '[.[] | select(.file_name == $n)] | max_by(.id) // {} | "\(.id) \(.file_sha256)"' \
+                   existing.jsonl)
+            if [ "${id#* }" = "$sha" ]; then
+              echo "kept     $name"
+              echo "${id% *}" >> keep.txt
+            else
+              id=$(api -X PUT --header "Content-Type: application/octet-stream" \
+                     --upload-file "$file" "$base/$name?select=package_file" | jq -r '.id // empty')
+              # Without the new file's id the prune below would delete it.
+              [ -n "$id" ] || { echo "::error::no file id for $name"; return 1; }
+              echo "uploaded $name"
+              echo "$id" >> keep.txt
+            fi
+          }
+          # One connection tops out well below what a link carries in
+          # aggregate, so the files go up at the same time.
+          publish_all() {
+            local pids=() failed=0 file
+            for file in "$@"; do publish "$file" & pids+=($!); done
+            for p in "${pids[@]}"; do wait "$p" || failed=1; done
+            [ "$failed" = 0 ]
+          }
+
+          shopt -s nullglob
+          publish_all packages/* site/*.gpg
+          publish_all site/*.db* site/*.files*
+
+          pid=$(package_id)
+          package_files "$pid" | jq -r .id | while read -r id; do
+            if ! grep -qxF "$id" keep.txt; then
+              api -X DELETE "$GITLAB_PROJECT/packages/$pid/package_files/$id" > /dev/null
+              echo "deleted  file $id"
+            fi
+          done
+          {
+            echo "## Published $REPO_DB_NAME to GitLab"
+            echo
+            echo '```ini'
+            echo "[$REPO_DB_NAME]"
+            echo "Server = $base"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Remove GPG key
         if: always()

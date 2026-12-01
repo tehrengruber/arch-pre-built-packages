@@ -80,10 +80,34 @@ on:
         required: false
         type: string
         default: ""
+      gitlab_project:
+        description: >-
+          GitLab API URL of the project the repo is published to, e.g.
+          https://gitlab.example.com/api/v4/projects/group%2Fproject (set by
+          build-all.yml). The previous build to reuse is then looked up in
+          its generic package registry instead of the GitHub releases.
+        required: false
+        type: string
+        default: ""
+      gitlab_package:
+        description: "Generic package in gitlab_project holding the repo"
+        required: false
+        type: string
+        default: ""
+      gitlab_version:
+        description: >-
+          Version of gitlab_package this run publishes (latest, pr<N>); the
+          build to reuse is looked up there first, then in latest.
+        required: false
+        type: string
+        default: latest
     secrets:
       GPG_PRIVATE_KEY:
         description: "GPG private key for signing packages"
         required: true
+      GITLAB_TOKEN:
+        description: "Token that can read gitlab_project's package registry, when it is not public"
+        required: false
 
 jobs:
   build:
@@ -116,8 +140,37 @@ jobs:
           ARCH: ${{ inputs.arch }}
           REPO: ${{ github.repository }}
           TEMP_TAG: ${{ inputs.release_tag }}
+          GITLAB_PROJECT: ${{ inputs.gitlab_project }}
+          GITLAB_PACKAGE: ${{ inputs.gitlab_package }}
+          GITLAB_VERSION: ${{ inputs.gitlab_version }}
+          GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
         run: |
           mkdir -p prev pkg-out deps
+          HASH_FILE="${PKG}.${ARCH}.aur-hash"
+          if [ -n "$GITLAB_PROJECT" ]; then
+            get() {
+              curl -fsS --retry 3 ${GITLAB_TOKEN:+--header "PRIVATE-TOKEN: $GITLAB_TOKEN"} \
+                -o "prev/$2" "$GITLAB_PROJECT/packages/generic/$GITLAB_PACKAGE/$1/$2"
+            }
+            # This run's version first, then latest, as the releases are searched.
+            for VERSION in $(printf '%s\n' "$GITLAB_VERSION" latest | awk '!seen[$0]++'); do
+              rm -f prev/*
+              get "$VERSION" "$HASH_FILE" 2>/dev/null || continue
+              # Line 1 is the source hash, the remaining lines the package files built from it.
+              mapfile -t FILES < <(tail -n +2 "prev/$HASH_FILE")
+              [ ${#FILES[@]} -gt 0 ] || continue
+              complete=1
+              for f in "${FILES[@]}"; do
+                get "$VERSION" "$f" && get "$VERSION" "$f.sig" || { complete=0; break; }
+              done
+              if [ "$complete" = 1 ]; then
+                echo "Found previous artifacts in $GITLAB_PACKAGE/$VERSION"
+                exit 0
+              fi
+            done
+            rm -f prev/*
+            exit 0
+          fi
           if [ -n "$TEMP_TAG" ]; then
             WITHOUT_PREFIX="${TEMP_TAG#pending-}"
             FINAL_TAG="${WITHOUT_PREFIX%-*}"
@@ -127,7 +180,6 @@ jobs:
           TAGS=$(gh release list --repo "$REPO" --json tagName,createdAt \
             | jq -r --arg ft "$FINAL_TAG" \
               '[.[] | select(.tagName == $ft or (.tagName | startswith("pending-" + $ft + "-")))] | sort_by(.createdAt) | reverse | .[].tagName')
-          HASH_FILE="${PKG}.${ARCH}.aur-hash"
           for TAG in $TAGS; do
             rm -f prev/*
             gh release download "$TAG" --repo "$REPO" --dir prev --pattern "$HASH_FILE" 2>/dev/null || continue
