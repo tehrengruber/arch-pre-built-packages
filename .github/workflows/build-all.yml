@@ -238,7 +238,10 @@ jobs:
           echo "arch_list=$(echo "$PACKAGES" | jq -r '[.[].arch] | unique | join(" ")')" >> "$GITHUB_OUTPUT"
           echo "default_runner=$(echo "$RUNNERS" | jq -r --arg a "$DEFAULT_ARCH" '.[$a]')" >> "$GITHUB_OUTPUT"
 
+  # Named after the package: a matrix job is otherwise named after all of
+  # its matrix values. The number is the stage.
   build-packages:
+    name: 1 · ${{ matrix.package_name }} (${{ matrix.arch }})
     needs: [build-image, create-temp-release, prepare-packages]
     strategy:
       fail-fast: false
@@ -275,6 +278,7 @@ jobs:
   # skipped when builds of the previous stage failed: packages that don't need
   # them still build, the others fail on the missing dependency.
   build-packages-1:
+    name: 2 · ${{ matrix.package_name }} (${{ matrix.arch }})
     needs: [build-image, create-temp-release, prepare-packages, build-packages]
     if: >-
       !cancelled() && needs.prepare-packages.outputs.stage1 != '[]'
@@ -308,6 +312,7 @@ jobs:
       GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
 
   build-packages-2:
+    name: 3 · ${{ matrix.package_name }} (${{ matrix.arch }})
     needs: [build-image, create-temp-release, prepare-packages, build-packages-1]
     if: >-
       !cancelled() && needs.prepare-packages.outputs.stage2 != '[]'

@@ -130,6 +130,7 @@ on:
 
 jobs:
   build:
+    name: makepkg
     runs-on: ${{ inputs.runner }}
     steps:
       - name: Checkout
