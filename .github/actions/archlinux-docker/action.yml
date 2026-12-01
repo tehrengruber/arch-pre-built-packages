@@ -6,6 +6,11 @@ description: >-
   writes to a mount belongs to the runner's user.
 
 # The name is historical: it ran Docker until rootless podman replaced it.
+#
+# Nothing podman reads is put in /tmp: rootless podman joins the mount
+# namespace of its pause process, which on a self-hosted runner may have been
+# started outside the runner service and see another /tmp than the job does
+# (systemd's PrivateTmp). The job's $RUNNER_TEMP is the same for both.
 # Containers and image builds use the runner's network (--network=host), so
 # rootless podman needs no user-mode network helper (slirp4netns, pasta).
 
@@ -74,14 +79,14 @@ runs:
       uses: actions/cache/restore@v6
       id: cache
       with:
-        path: /tmp/${{ steps.meta.outputs.key }}.tar.zst
+        path: ${{ runner.temp }}/${{ steps.meta.outputs.key }}.tar.zst
         key: ${{ steps.meta.outputs.key }}
 
     - name: Build Arch Linux ARM image
       if: steps.local.outputs.exists != 'true' && steps.meta.outputs.arch == 'arm64' && steps.cache.outputs.cache-hit != 'true'
       shell: bash
       run: |
-        dir=$(mktemp -d)
+        dir=$(mktemp -d -p "$RUNNER_TEMP")
         curl -L -o "$dir/ArchLinuxARM-aarch64-latest.tar.gz" http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz
         cat <<'CONTAINERFILE' > "$dir/Containerfile"
         FROM scratch AS base
@@ -97,14 +102,14 @@ runs:
         COPY --from=base / /
         CONTAINERFILE
         podman build --network=host -f "$dir/Containerfile" -t '${{ steps.meta.outputs.image }}' "$dir"
-        podman save '${{ steps.meta.outputs.image }}' | zstd -T0 -o '/tmp/${{ steps.meta.outputs.key }}.tar.zst'
+        podman save '${{ steps.meta.outputs.image }}' | zstd -T0 -o "$RUNNER_TEMP/${{ steps.meta.outputs.key }}.tar.zst"
         rm -rf "$dir"
 
     - name: Build Arch Linux x86 image
       if: steps.local.outputs.exists != 'true' && steps.meta.outputs.arch == 'x64' && steps.cache.outputs.cache-hit != 'true'
       shell: bash
       run: |
-        dir=$(mktemp -d)
+        dir=$(mktemp -d -p "$RUNNER_TEMP")
         cat <<'CONTAINERFILE' > "$dir/Containerfile"
         FROM docker.io/library/archlinux:base-devel AS base
         RUN sed -i '/^\[options\]/a DisableSandbox' /etc/pacman.conf
@@ -116,7 +121,7 @@ runs:
         COPY --from=base / /
         CONTAINERFILE
         podman build --network=host -f "$dir/Containerfile" -t '${{ steps.meta.outputs.image }}' "$dir"
-        podman save '${{ steps.meta.outputs.image }}' | zstd -T0 -o '/tmp/${{ steps.meta.outputs.key }}.tar.zst'
+        podman save '${{ steps.meta.outputs.image }}' | zstd -T0 -o "$RUNNER_TEMP/${{ steps.meta.outputs.key }}.tar.zst"
         rm -rf "$dir"
 
     # Saved right away rather than at the end of the job, so the archive can
@@ -125,13 +130,13 @@ runs:
       if: steps.local.outputs.exists != 'true' && steps.cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@v6
       with:
-        path: /tmp/${{ steps.meta.outputs.key }}.tar.zst
+        path: ${{ runner.temp }}/${{ steps.meta.outputs.key }}.tar.zst
         key: ${{ steps.meta.outputs.key }}
 
     - name: Import image
       if: steps.local.outputs.exists != 'true' && steps.cache.outputs.cache-hit == 'true'
       shell: bash
-      run: zstd -d '/tmp/${{ steps.meta.outputs.key }}.tar.zst' --stdout | podman load
+      run: zstd -d "$RUNNER_TEMP/${{ steps.meta.outputs.key }}.tar.zst" --stdout | podman load
 
     # Earlier days' images, which a self-hosted runner would otherwise keep.
     - name: Remove older images
@@ -140,7 +145,7 @@ runs:
       run: |
         podman images --format '{{.Repository}}:{{.Tag}}' 'localhost/archlinux-${{ steps.meta.outputs.arch }}' \
           | grep -vxF '${{ steps.meta.outputs.image }}' | xargs -r podman rmi || true
-        rm -f "/tmp/${{ steps.meta.outputs.key }}.tar.zst"
+        rm -f "$RUNNER_TEMP/${{ steps.meta.outputs.key }}.tar.zst"
 
     - name: Write script
       shell: bash
