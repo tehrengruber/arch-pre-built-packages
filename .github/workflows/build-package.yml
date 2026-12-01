@@ -424,6 +424,16 @@ jobs:
                 EXTRA_ARGS="--nocheck"
               fi
               cd /pkg && as_builder makepkg -s --noconfirm --sign $EXTRA_ARGS
+              if [ "${{ inputs.container_build }}" = "true" ]; then
+                # The ids that own files in the images built: a runner's
+                # subordinate id range has to cover them all. Information only.
+                for img in $(podman images -q 2>/dev/null | sort -u); do
+                  root=$(podman image mount "$img" 2>/dev/null) || continue
+                  echo "File owners (uid:gid) in image $img:"
+                  find "$root" -xdev -printf '%U:%G\n' | sort | uniq -c | sort -rn | head -20
+                  podman image unmount "$img" >/dev/null || true
+                done || true
+              fi
             fi
             (echo "$SRC_HASH"; cd /pkg && ls *.pkg.tar.* | grep -v '\.sig$') > "/pkg/$HASH_FILE"
 
