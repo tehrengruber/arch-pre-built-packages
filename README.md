@@ -219,7 +219,8 @@ stay on `ubuntu-latest`.
 
 The runner needs rootless podman for its user, and nothing else of the host:
 
-- `podman` installed;
+- `podman` installed (no slirp4netns or pasta: the containers use the
+  runner's network);
 - a subordinate id range for the runner's user in `/etc/subuid` and
   `/etc/subgid`, large enough for every id that owns a file in an image built
   there (the build user's included);

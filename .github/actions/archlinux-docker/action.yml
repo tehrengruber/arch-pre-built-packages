@@ -6,6 +6,8 @@ description: >-
   writes to a mount belongs to the runner's user.
 
 # The name is historical: it ran Docker until rootless podman replaced it.
+# Containers and image builds use the runner's network (--network=host), so
+# rootless podman needs no user-mode network helper (slirp4netns, pasta).
 
 inputs:
   run:
@@ -94,7 +96,7 @@ runs:
         FROM scratch
         COPY --from=base / /
         CONTAINERFILE
-        podman build -f "$dir/Containerfile" -t '${{ steps.meta.outputs.image }}' "$dir"
+        podman build --network=host -f "$dir/Containerfile" -t '${{ steps.meta.outputs.image }}' "$dir"
         podman save '${{ steps.meta.outputs.image }}' | zstd -T0 -o '/tmp/${{ steps.meta.outputs.key }}.tar.zst'
         rm -rf "$dir"
 
@@ -113,7 +115,7 @@ runs:
         FROM scratch
         COPY --from=base / /
         CONTAINERFILE
-        podman build -f "$dir/Containerfile" -t '${{ steps.meta.outputs.image }}' "$dir"
+        podman build --network=host -f "$dir/Containerfile" -t '${{ steps.meta.outputs.image }}' "$dir"
         podman save '${{ steps.meta.outputs.image }}' | zstd -T0 -o '/tmp/${{ steps.meta.outputs.key }}.tar.zst'
         rm -rf "$dir"
 
@@ -158,7 +160,9 @@ runs:
           args+=(-v "$line")
         done <<< "${{ inputs.mount }}"
         [ "${{ inputs.nested_containers }}" = "true" ] && args+=(--cap-add SYS_ADMIN)
-        podman run --rm --security-opt label=disable "${args[@]}" \
+        # The runner's own network: no slirp4netns or pasta to install, and
+        # nothing for a builder in here to reach that the runner cannot.
+        podman run --rm --network=host --security-opt label=disable "${args[@]}" \
           -v "$RUNNER_TEMP/archlinux-run.sh:/tmp/archlinux-run.sh:ro" \
           '${{ steps.meta.outputs.image }}' \
           bash /tmp/archlinux-run.sh
