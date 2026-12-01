@@ -281,6 +281,10 @@ jobs:
             fi
             # Extra repos go after the official ones, which thus take precedence.
             # Trust is pinned by the fingerprint, never by what the URL serves.
+            # Signing a key locally needs pacman's own master key, which the
+            # image's keyring lacks: --init makes one when, and only when,
+            # there is none ("There is no secret key available to sign with").
+            if grep -q '[^[:space:]]' /extra/keys; then pacman-key --init; fi
             while read -r fpr url; do
               [ -n "$fpr" ] || continue
               fpr=${fpr^^}
