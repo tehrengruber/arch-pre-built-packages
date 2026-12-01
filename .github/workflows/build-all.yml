@@ -97,8 +97,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
-      - name: Build and cache Docker image
-        uses: tehrengruber/arch-pre-built-packages/.github/actions/archlinux-docker@v0.1
+      - name: Build and cache the Arch Linux image
+        uses: tehrengruber/arch-pre-built-packages/.github/actions/archlinux-docker@gitlab-publishing
         with:
           run: "true"
 
@@ -372,16 +372,16 @@ jobs:
         env:
           GPG_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
         run: |
-          (umask 077; echo "$GPG_KEY" > /tmp/gpg-private.key)
+          (umask 077; echo "$GPG_KEY" > "$RUNNER_TEMP/gpg-private.key")
           mkdir -p site packages
 
       - name: Build pacman repo database and export GPG public key
-        uses: tehrengruber/arch-pre-built-packages/.github/actions/archlinux-docker@v0.1
+        uses: tehrengruber/arch-pre-built-packages/.github/actions/archlinux-docker@gitlab-publishing
         with:
           mount: |
             ${{ github.workspace }}/packages:/packages:ro
             ${{ github.workspace }}/site:/site
-            /tmp/gpg-private.key:/tmp/gpg-private.key:ro
+            ${{ runner.temp }}/gpg-private.key:/tmp/gpg-private.key:ro
           run: |
             mkdir -p /site
             REPO_DB_NAME='${{ inputs.repo_db_name }}'
@@ -542,11 +542,4 @@ jobs:
 
       - name: Remove GPG key
         if: always()
-        run: rm -f /tmp/gpg-private.key
-
-      # site/ was written by root in the container; see build-package.yml.
-      - name: Give the workspace back to the runner
-        if: always() && runner.environment == 'self-hosted'
-        run: |
-          docker run --rm -v "$GITHUB_WORKSPACE:/w" "archlinux-${RUNNER_ARCH,,}" \
-            chown -R "$(id -u):$(id -g)" /w || true
+        run: rm -f "$RUNNER_TEMP/gpg-private.key"

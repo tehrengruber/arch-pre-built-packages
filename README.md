@@ -194,16 +194,20 @@ A package whose `build()` runs `podman build` sets two fields in
 ```yaml
 - package_dir: image
   package_name: my-image
-  container_build: true   # privileged build container, rootless podman as the build user
+  container_build: true   # podman as the build container's root, chroot isolation
   reuse_on_source: true   # rebuild only when the package's own source changes
 ```
 
-`container_build` runs the build container privileged, gives the build user
-subordinate ids, puts podman's storage on the runner's disk and frees the
-runner's preinstalled toolchains for the space. `reuse_on_source` drops the
-usual check that every package of the build environment still has the version
-the previous build had, which would otherwise rebuild an image nearly every
-run.
+Every build runs in a rootless podman container, whose root is the runner's
+user. `container_build` runs makepkg as that root rather than as the build
+user, with `CAP_SYS_ADMIN` -- inside the runner user's namespace only -- and
+`BUILDAH_ISOLATION=chroot`: podman then uses the container's ids directly and
+runs `RUN` steps without a namespace of its own, so an image build needs no
+privilege and no subordinate ids beyond the runner user's. Its storage is on
+the runner's disk, and a hosted runner's preinstalled toolchains are deleted
+for the space. `reuse_on_source` drops the usual check that every package of
+the build environment still has the version the previous build had, which
+would otherwise rebuild an image nearly every run.
 
 ## Self-hosted runners
 
@@ -213,15 +217,18 @@ label). The image, the builds and the publish run there; the two
 bookkeeping jobs, which parse the package list and choose where to publish,
 stay on `ubuntu-latest`.
 
-The host needs Docker, usable by the runner's user, and must allow privileged
-containers if any package sets `container_build`. A job never changes the
-host: the toolchain cleanup and the AppArmor switch above happen on hosted
-runners only. On Ubuntu 23.10 or later, set
-`kernel.apparmor_restrict_unprivileged_userns=0` once yourself; Arch has no
-AppArmor and needs nothing.
+The runner needs rootless podman for its user, and nothing else of the host:
 
-Because the machine persists, every job ends by handing the files its
-container wrote as root -- and podman's storage, under subordinate ids --
-back to the runner's user or deleting them, so the next checkout works and
-image layers do not pile up. The Arch image itself stays loaded in the host's
-Docker between runs.
+- `podman` installed;
+- a subordinate id range for the runner's user in `/etc/subuid` and
+  `/etc/subgid`, large enough for every id that owns a file in an image built
+  there (the build user's included);
+- `XDG_RUNTIME_DIR` set for the runner service (`loginctl enable-linger`);
+- if the runner is itself a container, nesting allowed (on Proxmox,
+  `features: nesting=1,keyctl=1`).
+
+A job never changes the host: the toolchain cleanup, and the AppArmor switch a
+hosted Ubuntu runner may need for rootless podman, happen on hosted runners
+only. What a container writes to the workspace belongs to the runner's user,
+an image build's storage is removed after the job, and the Arch image stays in
+the runner's podman store, tagged by its cache key, between jobs.

@@ -103,10 +103,11 @@ on:
         default: latest
       container_build:
         description: >-
-          'true' for a package whose build() runs podman: the build container
-          runs privileged, the build user gets subordinate ids for rootless
-          podman with its storage on the runner's disk, and the runner's
-          preinstalled toolchains are removed to make room for the images
+          'true' for a package whose build() runs podman: makepkg runs as the
+          build container's root, which gets CAP_SYS_ADMIN in the runner
+          user's namespace, podman uses chroot isolation with its storage on
+          the runner's disk, and a hosted runner's preinstalled toolchains are
+          removed to make room for the images
         required: false
         type: string
         default: ""
@@ -135,7 +136,9 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Write GPG key
-        run: umask 077; echo "$GPG_KEY" > /tmp/gpg-private.key
+        # In the job's own temporary directory: /tmp is shared with whatever
+        # else runs on a self-hosted runner.
+        run: umask 077; echo "$GPG_KEY" > "$RUNNER_TEMP/gpg-private.key"
         env:
           GPG_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
 
@@ -220,20 +223,15 @@ jobs:
           merge-multiple: true
 
       # Image layers, the saved image and the package's copy of it need more
-      # than a hosted runner has free. And Ubuntu's AppArmor lets unconfined
-      # processes -- a privileged container's -- create user namespaces only
-      # without capabilities, which is no use to rootless podman.
-      #
-      # Both only on a hosted runner, which is thrown away afterwards. A
-      # self-hosted one is somebody's machine: it is set up once, by hand (see
-      # the README), and never altered by a job.
+      # than a hosted runner has free, so a hosted one loses the toolchains
+      # preinstalled for other people's jobs. Only a hosted one, which is
+      # thrown away afterwards: a self-hosted runner is never altered by a job.
       - name: Prepare the runner for a container build
         if: inputs.container_build == 'true'
         run: |
           if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
             sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
                         /usr/local/share/boost "${AGENT_TOOLSDIRECTORY:-}"
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           fi
           mkdir -p "$RUNNER_TEMP/containers" "$RUNNER_TEMP/var-tmp"
           df -h "$RUNNER_TEMP"
@@ -241,7 +239,7 @@ jobs:
       - name: Build (or reuse) package
         uses: tehrengruber/arch-pre-built-packages/.github/actions/archlinux-docker@gitlab-publishing
         with:
-          privileged: ${{ inputs.container_build }}
+          nested_containers: ${{ inputs.container_build }}
           mount: |
             ${{ inputs.container_build == 'true' && format('{0}/containers:/var/lib/build-containers', runner.temp) || '' }}
             ${{ inputs.container_build == 'true' && format('{0}/var-tmp:/var/tmp', runner.temp) || '' }}
@@ -250,7 +248,7 @@ jobs:
             ${{ github.workspace }}/deps:/deps:ro
             ${{ github.workspace }}:/src:ro
             ${{ runner.temp }}/extra:/extra:ro
-            /tmp/gpg-private.key:/tmp/gpg-private.key:ro
+            ${{ runner.temp }}/gpg-private.key:/tmp/gpg-private.key:ro
           run: |
             # The obsolete check below must only see the official repos.
             cp /etc/pacman.conf /etc/pacman.official.conf
@@ -327,22 +325,22 @@ jobs:
             echo 'builder ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/builder
             as_builder() { sudo -u builder -H "$@"; }
             if [ "${{ inputs.container_build }}" = "true" ]; then
-              # Rootless podman as the build user: subordinate ids, the
-              # mapping helpers' capabilities (a copied image may have lost
-              # them), and storage on the runner's disk, because overlay
-              # cannot stack on the container's own overlay root.
-              grep -q '^builder:' /etc/subuid || echo 'builder:100000:65536' >> /etc/subuid
-              grep -q '^builder:' /etc/subgid || echo 'builder:100000:65536' >> /etc/subgid
-              setcap cap_setuid=ep /usr/bin/newuidmap
-              setcap cap_setgid=ep /usr/bin/newgidmap
-              chown builder: /var/lib/build-containers
-              install -d -o builder -g builder /home/builder/.config /home/builder/.config/containers
+              # A build that runs podman builds as this container's root
+              # instead -- which is the runner's user outside, so no root
+              # anywhere. podman as root uses the ids this container already
+              # has, without a user namespace or subordinate ids of its own,
+              # and chroot isolation runs the image's RUN steps without any
+              # namespace: CAP_SYS_ADMIN here, for the mounts, is all it needs.
+              # Storage on the runner's disk, because overlay cannot stack on
+              # this container's own overlay root.
+              as_builder() { "$@"; }
+              mkdir -p /etc/containers
               printf '[storage]\ndriver = "overlay"\ngraphroot = "/var/lib/build-containers/storage"\nrunroot = "/tmp/build-containers-run"\n' \
-                > /home/builder/.config/containers/storage.conf
+                > /etc/containers/storage.conf
               # No systemd in here to manage cgroups or take events.
               printf '[engine]\ncgroup_manager = "cgroupfs"\nevents_logger = "file"\n' \
-                > /home/builder/.config/containers/containers.conf
-              chown builder: /home/builder/.config/containers/*.conf
+                > /etc/containers/containers.conf
+              export BUILDAH_ISOLATION=chroot
             fi
             # Via stdin: the key file is only readable by root.
             as_builder gpg --batch --import < /tmp/gpg-private.key
@@ -452,15 +450,11 @@ jobs:
 
       - name: Remove GPG key
         if: always()
-        run: rm -f /tmp/gpg-private.key
+        run: rm -f "$RUNNER_TEMP/gpg-private.key"
 
-      # The container leaves files the runner's user cannot remove: pkg-out as
-      # root, and podman's storage under the build's subordinate ids. A hosted
-      # runner is discarded; a self-hosted one would fail its next checkout and
-      # keep gigabytes of image layers per run.
-      - name: Give the workspace back to the runner
-        if: always() && runner.environment == 'self-hosted'
-        run: |
-          docker run --rm -v "$GITHUB_WORKSPACE:/w" -v "$RUNNER_TEMP:/t" \
-            "archlinux-${RUNNER_ARCH,,}" \
-            sh -c "rm -rf /t/containers /t/var-tmp; chown -R $(id -u):$(id -g) /w" || true
+      # An image build leaves files under the runner user's subordinate ids,
+      # which only its namespace can remove: gigabytes of layers per run that
+      # a self-hosted runner would keep.
+      - name: Remove the image build's storage
+        if: always() && inputs.container_build == 'true'
+        run: podman unshare rm -rf "$RUNNER_TEMP/containers" "$RUNNER_TEMP/var-tmp"
