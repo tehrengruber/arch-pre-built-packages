@@ -7,10 +7,11 @@ description: >-
 
 # The name is historical: it ran Docker until rootless podman replaced it.
 #
-# Nothing podman reads is put in /tmp: rootless podman joins the mount
-# namespace of its pause process, which on a self-hosted runner may have been
-# started outside the runner service and see another /tmp than the job does
-# (systemd's PrivateTmp). The job's $RUNNER_TEMP is the same for both.
+# Temporary files go to the job's $RUNNER_TEMP, not /tmp: TMPDIR is set to it
+# for the rest of the job. A self-hosted runner's /tmp may be a small tmpfs,
+# or -- rootless podman joins the mount namespace of its pause process, which
+# may have been started outside the runner service (systemd's PrivateTmp) --
+# not even the /tmp the job sees.
 # Containers and image builds use the runner's network (--network=host), so
 # rootless podman needs no user-mode network helper (slirp4netns, pasta).
 
@@ -37,6 +38,11 @@ runs:
       id: meta
       shell: bash
       run: |
+        # Temporary files of this and every later step of the job, podman's
+        # (image pulls, loads and saves, by default in /var/tmp) included, on
+        # the runner's work disk: a self-hosted runner's /tmp may be a small
+        # tmpfs, and the images are gigabytes.
+        echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
         arch=$(echo '${{ runner.arch }}' | tr '[:upper:]' '[:lower:]')
         # Hash the action's own file (works cross-repo); hashFiles() only sees
         # the caller's workspace, which doesn't contain this action.
@@ -86,7 +92,7 @@ runs:
       if: steps.local.outputs.exists != 'true' && steps.meta.outputs.arch == 'arm64' && steps.cache.outputs.cache-hit != 'true'
       shell: bash
       run: |
-        dir=$(mktemp -d -p "$RUNNER_TEMP")
+        dir=$(mktemp -d)
         curl -L -o "$dir/ArchLinuxARM-aarch64-latest.tar.gz" http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz
         cat <<'CONTAINERFILE' > "$dir/Containerfile"
         FROM scratch AS base
@@ -109,7 +115,7 @@ runs:
       if: steps.local.outputs.exists != 'true' && steps.meta.outputs.arch == 'x64' && steps.cache.outputs.cache-hit != 'true'
       shell: bash
       run: |
-        dir=$(mktemp -d -p "$RUNNER_TEMP")
+        dir=$(mktemp -d)
         cat <<'CONTAINERFILE' > "$dir/Containerfile"
         FROM docker.io/library/archlinux:base-devel AS base
         RUN sed -i '/^\[options\]/a DisableSandbox' /etc/pacman.conf

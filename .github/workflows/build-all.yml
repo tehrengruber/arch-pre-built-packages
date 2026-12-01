@@ -518,7 +518,7 @@ jobs:
             kill "$reporter" 2>/dev/null || true
             [ "$failed" = 0 ]
           }
-          progress=$(mktemp -d) responses=$(mktemp -d) sizes=$(mktemp -d)
+          progress=$(mktemp -d -p "$RUNNER_TEMP") responses=$(mktemp -d -p "$RUNNER_TEMP") sizes=$(mktemp -d -p "$RUNNER_TEMP")
 
           shopt -s nullglob
           publish_all packages/* site/*.gpg

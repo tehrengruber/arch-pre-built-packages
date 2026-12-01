@@ -225,6 +225,9 @@ The runner needs rootless podman for its user, and nothing else of the host:
   `/etc/subgid`, large enough for every id that owns a file in an image built
   there (the build user's included);
 - `XDG_RUNTIME_DIR` set for the runner service (`loginctl enable-linger`);
+- room in the runner's work directory for an image build: jobs keep their
+  temporary files, podman's included, in `$RUNNER_TEMP` there, never in
+  `/tmp` or `/var/tmp`;
 - if the runner is itself a container, nesting allowed (on Proxmox,
   `features: nesting=1,keyctl=1`).
 
