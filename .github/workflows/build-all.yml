@@ -373,6 +373,52 @@ jobs:
           path: packages
           merge-multiple: true
 
+      # Everything below trusts this list, the prune on GitLab included: a
+      # package missing here would be deleted from the published repo. So
+      # every package of the run must be here, complete -- its hash file and
+      # each package file it lists, with its signature -- or nothing is
+      # published. (A re-run of only this job after the artifacts were
+      # deleted found none, and published an empty repo.)
+      - name: Check the build outputs
+        env:
+          STAGE0: ${{ needs.prepare-packages.outputs.stage0 }}
+          STAGE1: ${{ needs.prepare-packages.outputs.stage1 }}
+          STAGE2: ${{ needs.prepare-packages.outputs.stage2 }}
+        run: |
+          set -euo pipefail
+          for tool in jq curl sha256sum numfmt; do
+            command -v "$tool" >/dev/null || { echo "::error::$tool is not installed on this runner"; exit 1; }
+          done
+          mkdir -p packages
+          expected=$(jq -nr --argjson a "${STAGE0:-[]}" --argjson b "${STAGE1:-[]}" --argjson c "${STAGE2:-[]}" \
+                       '($a + $b + $c)[] | "\(.package_name) \(.arch)"')
+          [ -n "$expected" ] || { echo "::error::the package list is empty"; exit 1; }
+          bad=0 listed=0
+          declare -A known=()
+          while read -r name arch; do
+            hash="packages/$name.$arch.aur-hash"
+            if [ ! -s "$hash" ]; then
+              echo "::error::$name ($arch): no build output ($hash is missing). Were this run's artifacts deleted? Re-run the whole workflow."
+              bad=1; continue
+            fi
+            mapfile -t files < <(tail -n +2 "$hash")
+            [ ${#files[@]} -gt 0 ] || { echo "::error::$name ($arch): $hash lists no package files"; bad=1; }
+            for f in "${files[@]}"; do
+              known[$f]=1 known[$f.sig]=1 listed=$((listed + 2))
+              [ -s "packages/$f" ] || { echo "::error::$name ($arch): $f is missing"; bad=1; }
+              [ -s "packages/$f.sig" ] || { echo "::error::$name ($arch): $f.sig is missing"; bad=1; }
+            done
+          done <<< "$expected"
+          # Nothing else either: whatever is in packages/ gets published.
+          shopt -s nullglob
+          for f in packages/*; do
+            case "$f" in *.aur-hash) continue ;; esac
+            [ -n "${known[${f#packages/}]:-}" ] \
+              || { echo "::error::${f#packages/} belongs to no package of this run"; bad=1; }
+          done
+          [ "$bad" = 0 ]
+          echo "$(echo "$expected" | wc -l) packages, $listed files, all present"
+
       - name: Initial setup
         env:
           GPG_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
@@ -397,8 +443,15 @@ jobs:
             for ARCH in ${{ needs.prepare-packages.outputs.arch_list }}; do
               DB="$REPO_DB_NAME"
               [ "$ARCH" = "$DEFAULT_ARCH" ] || DB="$REPO_DB_NAME-$ARCH"
-              find /packages -maxdepth 1 \( -name "*-$ARCH.pkg.tar.*" -o -name "*-any.pkg.tar.*" \) \! -name "*.sig" \
-                -exec repo-add --sign "/site/$DB.db.tar.gz" {} +
+              PKGS=$(find /packages -maxdepth 1 \( -name "*-$ARCH.pkg.tar.*" -o -name "*-any.pkg.tar.*" \) \! -name "*.sig" | sort)
+              [ -n "$PKGS" ] || { echo "::error::no packages for $ARCH"; exit 1; }
+              repo-add --sign "/site/$DB.db.tar.gz" $PKGS
+              # The database must name exactly the packages handed to it.
+              [ -s "/site/$DB.db.tar.gz" ] && [ -s "/site/$DB.db.tar.gz.sig" ] \
+                || { echo "::error::repo-add wrote no signed $DB database"; exit 1; }
+              IN_DB=$(bsdtar -tf "/site/$DB.db.tar.gz" | grep -c '/desc$')
+              [ "$IN_DB" -eq "$(echo "$PKGS" | wc -l)" ] \
+                || { echo "::error::$DB lists $IN_DB packages, expected $(echo "$PKGS" | wc -l)"; exit 1; }
             done
 
       - name: Upload to release
@@ -458,7 +511,7 @@ jobs:
                    existing.jsonl)
             if [ "${id#* }" = "$sha" ]; then
               echo "kept     $name"
-              echo "${id% *}" >> keep.txt
+              echo "${id% *} $name $sha" >> keep.txt
             else
               # curl's progress goes to a file of its own, which report()
               # reads; the file is removed when the upload is done.
@@ -484,7 +537,7 @@ jobs:
               [ -n "$id" ] || { echo "::error::no file id for $name"; return 1; }
               read -r bytes secs speed <<< "$stats"
               echo "uploaded $name: $(human "$bytes") in ${secs%.*}s, $(human "$speed")/s"
-              echo "$id" >> keep.txt
+              echo "$id $name $sha" >> keep.txt
             fi
           }
           human() { numfmt --to=iec --suffix=B "${1%.*}"; }
@@ -526,15 +579,31 @@ jobs:
           progress=$(mktemp -d -p "$RUNNER_TEMP") responses=$(mktemp -d -p "$RUNNER_TEMP") sizes=$(mktemp -d -p "$RUNNER_TEMP")
 
           shopt -s nullglob
-          publish_all packages/* site/*.gpg
-          publish_all site/*.db* site/*.files*
+          files=(packages/* site/*.gpg)
+          dbs=(site/*.db* site/*.files*)
+          [ ${#dbs[@]} -gt 0 ] || { echo "::error::no database to publish"; exit 1; }
+          publish_all "${files[@]}"
+          publish_all "${dbs[@]}"
 
+          # Nothing is deleted unless every file is verifiably there: once in
+          # keep.txt, and on GitLab as the newest file of its name -- the one
+          # it serves -- with the content uploaded.
+          [ "$(wc -l < keep.txt)" -eq $(( ${#files[@]} + ${#dbs[@]} )) ] \
+            || { echo "::error::$(wc -l < keep.txt) of $(( ${#files[@]} + ${#dbs[@]} )) files accounted for; nothing deleted"; exit 1; }
           pid=$(package_id)
-          package_files "$pid" | jq -r .id | while read -r id; do
-            if ! grep -qxF "$id" keep.txt; then
-              api -X DELETE "$GITLAB_PROJECT/packages/$pid/package_files/$id" > /dev/null
-              echo "deleted  file $id"
-            fi
+          [ -n "$pid" ] || { echo "::error::package $GITLAB_PACKAGE/$GITLAB_VERSION not found after uploading; nothing deleted"; exit 1; }
+          package_files "$pid" > published.jsonl
+          while read -r id name sha; do
+            jq -se --argjson i "$id" --arg n "$name" --arg s "$sha" \
+              '[.[] | select(.file_name == $n)] | max_by(.id) | .id == $i and .file_sha256 == $s' \
+              published.jsonl > /dev/null \
+              || { echo "::error::$name ($id) is not what GitLab serves; nothing deleted"; exit 1; }
+          done < keep.txt
+
+          cut -d' ' -f1 keep.txt | sort > keep-ids.txt
+          jq -r .id published.jsonl | sort | comm -23 - keep-ids.txt | while read -r id; do
+            api -X DELETE "$GITLAB_PROJECT/packages/$pid/package_files/$id" > /dev/null
+            echo "deleted  $(jq -r --argjson i "$id" 'select(.id == $i) | .file_name' published.jsonl) ($id)"
           done
           {
             echo "## Published $REPO_DB_NAME to GitLab"

@@ -447,6 +447,10 @@ jobs:
           path: |
             pkg-out/*.pkg.tar.*
             pkg-out/*.aur-hash
+          if-no-files-found: error
+          # Only needed until the run publishes. A day is enough to re-run a
+          # failed publish; a caller may delete them sooner.
+          retention-days: 1
 
       - name: Upload to release
         if: inputs.release_tag != ''
