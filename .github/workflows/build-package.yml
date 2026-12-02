@@ -103,11 +103,11 @@ on:
         default: latest
       container_build:
         description: >-
-          'true' for a package whose build() runs podman: makepkg runs as the
-          build container's root, which gets CAP_SYS_ADMIN in the runner
-          user's namespace, podman uses chroot isolation with its storage on
-          the runner's disk, and a hosted runner's preinstalled toolchains are
-          removed to make room for the images
+          'true' for a package whose build() runs podman build
+          --isolation=chroot: makepkg runs as the build container's root,
+          which gets CAP_SYS_ADMIN in the runner user's namespace, podman has
+          its storage on the runner's disk, and a hosted runner's
+          preinstalled toolchains are removed to make room for the images
         required: false
         type: string
         default: ""
@@ -329,9 +329,11 @@ jobs:
               # A build that runs podman builds as this container's root
               # instead -- which is the runner's user outside, so no root
               # anywhere. podman as root uses the ids this container already
-              # has, without a user namespace or subordinate ids of its own,
-              # and chroot isolation runs the image's RUN steps without any
-              # namespace: CAP_SYS_ADMIN here, for the mounts, is all it needs.
+              # has, without a user namespace or subordinate ids of its own.
+              # The package's build must use chroot isolation
+              # (podman build --isolation=chroot), which runs the image's RUN
+              # steps without any namespace: CAP_SYS_ADMIN here, for the
+              # mounts, is then all it needs.
               # Storage on the runner's disk, because overlay cannot stack on
               # this container's own overlay root.
               as_builder() { "$@"; }
@@ -341,7 +343,6 @@ jobs:
               # No systemd in here to manage cgroups or take events.
               printf '[engine]\ncgroup_manager = "cgroupfs"\nevents_logger = "file"\n' \
                 > /etc/containers/containers.conf
-              export BUILDAH_ISOLATION=chroot
             fi
             # Via stdin: the key file is only readable by root.
             as_builder gpg --batch --import < /tmp/gpg-private.key

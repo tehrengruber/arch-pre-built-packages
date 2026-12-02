@@ -194,16 +194,17 @@ A package whose `build()` runs `podman build` sets two fields in
 ```yaml
 - package_dir: image
   package_name: my-image
-  container_build: true   # podman as the build container's root, chroot isolation
+  container_build: true   # podman as the build container's root; build() uses --isolation=chroot
   reuse_on_source: true   # rebuild only when the package's own source changes
 ```
 
 Every build runs in a rootless podman container, whose root is the runner's
 user. `container_build` runs makepkg as that root rather than as the build
-user, with `CAP_SYS_ADMIN` -- inside the runner user's namespace only -- and
-`BUILDAH_ISOLATION=chroot`: podman then uses the container's ids directly and
-runs `RUN` steps without a namespace of its own, so an image build needs no
-privilege and no subordinate ids beyond the runner user's. Its storage is on
+user, with `CAP_SYS_ADMIN` -- inside the runner user's namespace only. The
+package's `build()` has to use `podman build --isolation=chroot`: podman then
+uses the container's ids directly and runs `RUN` steps without a namespace of
+its own, so an image build needs no privilege and no subordinate ids beyond
+the runner user's. Its storage is on
 the runner's disk, and a hosted runner's preinstalled toolchains are deleted
 for the space. `reuse_on_source` drops the usual check that every package of
 the build environment still has the version the previous build had, which
