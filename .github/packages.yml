@@ -44,3 +44,6 @@
   package_name: dex-idp
 - package_repo: https://github.com/tehrengruber/synapse-auto-dm
   package_name: python-synapse-auto-dm
+- package_repo: https://github.com/tehrengruber/kaneo-pkg
+  package_name: kaneo
+
