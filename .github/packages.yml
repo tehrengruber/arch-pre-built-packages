@@ -1,5 +1,6 @@
 # Each entry: package_name, either package_repo (git URL of the PKGBUILD repo)
-# or package_dir (directory in this repo containing the PKGBUILD), and optionally
+# or package_dir (directory in this repo containing the PKGBUILD), or both
+# (the PKGBUILD is in that directory of package_repo), and optionally
 #   arch:       architecture(s) to build for, string or list of x86_64/aarch64
 #               (default: x86_64). Only list architectures the PKGBUILD's
 #               arch=() supports; build arch=any packages for a single arch,
@@ -46,4 +47,9 @@
   package_name: python-synapse-auto-dm
 - package_repo: https://github.com/tehrengruber/kaneo-pkg
   package_name: kaneo
+- package_repo: https://github.com/tehrengruber/tokenry
+  package_dir: packaging/arch
+  package_name: tokenry
+- package_repo: https://github.com/tehrengruber/haiku-rag-pkg
+  package_name: haiku-rag
 

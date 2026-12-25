@@ -19,6 +19,10 @@ x86_64 only:
 - `pingvin-share-x`
 - `victoriametrics`, `vmutils`
 - `dex-idp`
+- `github-actions-bin`
+- `kaneo`
+- `tokenry`
+- `haiku-rag`
 
 Architecture-independent (in both databases):
 
