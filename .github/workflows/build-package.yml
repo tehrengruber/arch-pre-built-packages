@@ -12,7 +12,10 @@ on:
         required: false
         type: string
       package_dir:
-        description: "Directory in the calling repo containing the PKGBUILD, used instead of package_repo"
+        description: >-
+          Directory containing the PKGBUILD: in the calling repo, used instead
+          of package_repo, or, with package_repo, in that repo (for a project
+          that carries its own packaging, e.g. packaging/arch)
         required: false
         type: string
       package_name:
@@ -237,15 +240,27 @@ jobs:
             fi
 
             PKG_DIR="${{ inputs.package_dir }}"
-            if [ -n "$PKG_DIR" ]; then
+            PKG_REPO="${{ inputs.package_repo }}"
+            if [ -n "$PKG_REPO" ]; then
+              # The whole repo, also with a package_dir: its PKGBUILD may build
+              # the project around it (e.g. from $startdir/../..), so any commit
+              # can change the package. makepkg resolves $startdir with pwd -P,
+              # so it sees the real path behind /pkg.
+              git clone "$PKG_REPO" /pkg-repo
+              SRC_HASH=$(git -C /pkg-repo rev-parse HEAD)
+              chown -R builder: /pkg-repo
+              if [ -n "$PKG_DIR" ]; then
+                [ -f "/pkg-repo/$PKG_DIR/PKGBUILD" ] || { echo "::error::no PKGBUILD in $PKG_DIR of $PKG_REPO"; exit 1; }
+                ln -s "/pkg-repo/$PKG_DIR" /pkg
+              else
+                ln -s /pkg-repo /pkg
+              fi
+            else
               # Tree hash of the directory: only changes to the package itself trigger a rebuild.
               cp -r "/src/$PKG_DIR" /pkg
               SRC_HASH=$(git -C /src rev-parse "HEAD:$PKG_DIR")
-            else
-              git clone "${{ inputs.package_repo }}" /pkg
-              SRC_HASH=$(git -C /pkg rev-parse HEAD)
+              chown -R builder: /pkg
             fi
-            chown -R builder: /pkg
             PKG="${{ inputs.package_name }}"
             HASH_FILE="${PKG}.${{ inputs.arch }}.aur-hash"
             REUSE=0
